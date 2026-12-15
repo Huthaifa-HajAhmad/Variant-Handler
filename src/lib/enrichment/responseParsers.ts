@@ -12,11 +12,17 @@ export const API_BASE = 'https://myvariant.info/v1/variant';
 export const FIELDS = [
   'dbsnp.rsid',
   'gnomad_genome.af.af',
+  'gnomad_genome.ac.ac',
+  'gnomad_genome.an.an',
+  'gnomad_exome.af.af',
+  'gnomad_exome.ac.ac',
+  'gnomad_exome.an.an',
   'clinvar.rcv.clinical_significance',
   'clinvar.rcv.review_status',
   'cadd.gene.genename',
   'dbnsfp.genename',
   'snpeff.ann.genename',
+  'snpeff.ann.feature_id',
   'clinvar.gene',
   'hgvs.genomic',
   'hgvsp',
@@ -30,12 +36,62 @@ export const FIELDS = [
   'evs.hgvs.coding',
   'evs.gene.accession',
   'cadd.phred',
+  'dbnsfp.cadd.phred',
   'dbnsfp.revel.score',
   'dbnsfp.alphamissense.score',
   'dbnsfp.alphamissense.pred',
   'dbnsfp.uniprot',
   'dbnsfp.mutpred.accession',
 ].join(',');
+
+/** Extracts the first finite numeric score from a number, string, or nested array. */
+function parseNumericScore(val: unknown): number | undefined {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : undefined;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    const parsed = parseFloat(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const parsed = parseNumericScore(item);
+      if (parsed !== undefined) return parsed;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Selects the array index matching the canonical UniProt accession (no isoform
+ * dash suffix) in dbNSFP multi-transcript/multi-isoform arrays.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function resolveCanonicalDbnsfpIndex(data: any, arrayLen: number): number {
+  if (arrayLen <= 1) return 0;
+  const uniprotAccs = data?.dbnsfp?.uniprot || data?.dbnsfp?.uniprot_acc || data?.dbnsfp?.mutpred?.accession;
+  if (Array.isArray(uniprotAccs)) {
+    const foundIdx = uniprotAccs.findIndex((u: any) => {
+      const acc = typeof u === 'string' ? u : u?.acc || u?.acc_id;
+      return typeof acc === 'string' && !acc.includes('-');
+    });
+    if (foundIdx !== -1 && foundIdx < arrayLen) {
+      return foundIdx;
+    }
+  }
+  return 0;
+}
+
+/** Parses a dbNSFP score, preferring the canonical UniProt isoform index for arrays. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parseDbnsfpNumericScore(val: unknown, data: any): number | undefined {
+  if (Array.isArray(val) && val.length > 0) {
+    const canonicalIdx = resolveCanonicalDbnsfpIndex(data, val.length);
+    const canonicalScore = parseNumericScore(val[canonicalIdx]);
+    if (canonicalScore !== undefined) return canonicalScore;
+  }
+  return parseNumericScore(val);
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function extractCodingChange(data: any): { codingChange?: string; transcript?: string } | undefined {
@@ -189,7 +245,11 @@ export function getReviewStars(review?: string): number {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function parseApiResponse(data: any, queryKey: string): EnrichmentData {
+export function parseApiResponse(
+  data: any,
+  queryKey: string,
+  assembly: 'hg38' | 'hg19' = 'hg38',
+): EnrichmentData {
   // dbSNP rs ID
   const rsId: string | undefined =
     typeof data?.dbsnp?.rsid === 'string'
@@ -198,76 +258,49 @@ export function parseApiResponse(data: any, queryKey: string): EnrichmentData {
       ? `rs${data.dbsnp.rsid}`
       : undefined;
 
-  // gnomAD allele frequency (falls back to exomes if genomes is missing)
-  const gnomadAf: number | undefined =
-    typeof data?.gnomad_genome?.af?.af === 'number'
-      ? data.gnomad_genome.af.af
-      : typeof data?.gnomad_exome?.af?.af === 'number'
-      ? data.gnomad_exome.af.af
-      : undefined;
+  const isHg19 = assembly === 'hg19' || queryKey.endsWith('@GRCh37');
 
-  // gnomAD allele count (falls back to exomes if genomes is missing)
-  const gnomadAc: number | undefined =
-    typeof data?.gnomad_genome?.ac?.ac === 'number'
-      ? data.gnomad_genome.ac.ac
-      : typeof data?.gnomad_exome?.ac?.ac === 'number'
-      ? data.gnomad_exome.ac.ac
-      : undefined;
+  // gnomAD allele frequency, count, and number (consistent genome-or-exome dataset)
+  const hasGenomeAf = typeof data?.gnomad_genome?.af?.af === 'number';
+  const hasExomeAf = typeof data?.gnomad_exome?.af?.af === 'number';
+  const gnomadAf: number | undefined = hasGenomeAf
+    ? data.gnomad_genome.af.af
+    : hasExomeAf
+    ? data.gnomad_exome.af.af
+    : undefined;
 
-  // gnomAD allele number (falls back to exomes if genomes is missing)
-  const gnomadAn: number | undefined =
-    typeof data?.gnomad_genome?.an?.an === 'number'
-      ? data.gnomad_genome.an.an
-      : typeof data?.gnomad_exome?.an?.an === 'number'
-      ? data.gnomad_exome.an.an
-      : undefined;
+  const gnomadAc: number | undefined = hasGenomeAf
+    ? (typeof data?.gnomad_genome?.ac?.ac === 'number' ? data.gnomad_genome.ac.ac : undefined)
+    : hasExomeAf
+    ? (typeof data?.gnomad_exome?.ac?.ac === 'number' ? data.gnomad_exome.ac.ac : undefined)
+    : undefined;
 
-  // CADD PHRED score
-  const caddPhred: number | undefined =
-    typeof data?.cadd?.phred === 'number'
-      ? data.cadd.phred
-      : typeof data?.cadd?.phred === 'string'
-      ? parseFloat(data.cadd.phred)
-      : undefined;
+  const gnomadAn: number | undefined = hasGenomeAf
+    ? (typeof data?.gnomad_genome?.an?.an === 'number' ? data.gnomad_genome.an.an : undefined)
+    : hasExomeAf
+    ? (typeof data?.gnomad_exome?.an?.an === 'number' ? data.gnomad_exome.an.an : undefined)
+    : undefined;
 
-  // REVEL score
-  const revelScore: number | undefined =
-    typeof data?.dbnsfp?.revel?.score === 'number'
-      ? data.dbnsfp.revel.score
-      : typeof data?.dbnsfp?.revel?.score === 'string'
-      ? parseFloat(data.dbnsfp.revel.score)
-      : undefined;
+  const gnomadVersion: string | undefined = hasGenomeAf
+    ? isHg19
+      ? 'v2.1 Genome'
+      : 'v3 Genome'
+    : hasExomeAf
+    ? 'v2.1 Exome'
+    : undefined;
 
-  // AlphaMissense score
-  const amScore: number | undefined = (() => {
-    const am = data?.dbnsfp?.alphamissense;
-    if (!am) return undefined;
-    const scoreVal = am.score;
-    if (typeof scoreVal === 'number') return scoreVal;
-    if (typeof scoreVal === 'string') return parseFloat(scoreVal);
-    if (Array.isArray(scoreVal) && scoreVal.length > 0) {
-      const uniprotAccs = data?.dbnsfp?.uniprot || data?.dbnsfp?.uniprot_acc || data?.dbnsfp?.mutpred?.accession;
-      let canonicalIdx = 0;
-      if (Array.isArray(uniprotAccs)) {
-        const foundIdx = uniprotAccs.findIndex((u: any) => {
-          const acc = typeof u === 'string' ? u : u?.acc || u?.acc_id;
-          return typeof acc === 'string' && !acc.includes('-');
-        });
-        if (foundIdx !== -1 && foundIdx < scoreVal.length) {
-          canonicalIdx = foundIdx;
-        }
-      }
-      const parsedVal = typeof scoreVal[canonicalIdx] === 'number' ? scoreVal[canonicalIdx] : parseFloat(scoreVal[canonicalIdx]);
-      console.debug('[VariantHandler] amScore resolved:', {
-        uniprot: uniprotAccs,
-        score: scoreVal,
-        canonicalIdx,
-        result: parsedVal
-      });
-      return isNaN(parsedVal) ? undefined : parsedVal;
-    }
-    return undefined;
-  })();
+  // CADD PHRED score: on hg19 MyVariant serves standalone `cadd.phred`,
+  // whereas native `assembly=hg38` exposes CADD via `dbnsfp.cadd.phred`
+  // (a different dbNSFP CADD release). Prefer the assembly-appropriate field first.
+  const caddPhred: number | undefined = isHg19
+    ? parseNumericScore(data?.cadd?.phred) ?? parseNumericScore(data?.dbnsfp?.cadd?.phred)
+    : parseNumericScore(data?.dbnsfp?.cadd?.phred) ?? parseNumericScore(data?.cadd?.phred);
+
+  // REVEL score (canonical UniProt isoform index preferred when array)
+  const revelScore: number | undefined = parseDbnsfpNumericScore(data?.dbnsfp?.revel?.score, data);
+
+  // AlphaMissense score & prediction (aligned on canonical UniProt isoform index)
+  const amScore: number | undefined = parseDbnsfpNumericScore(data?.dbnsfp?.alphamissense?.score, data);
 
   const amPred: string | undefined = (() => {
     const am = data?.dbnsfp?.alphamissense;
@@ -275,17 +308,7 @@ export function parseApiResponse(data: any, queryKey: string): EnrichmentData {
     const predVal = am.pred;
     if (typeof predVal === 'string') return predVal;
     if (Array.isArray(predVal) && predVal.length > 0) {
-      const uniprotAccs = data?.dbnsfp?.uniprot || data?.dbnsfp?.uniprot_acc || data?.dbnsfp?.mutpred?.accession;
-      let canonicalIdx = 0;
-      if (Array.isArray(uniprotAccs)) {
-        const foundIdx = uniprotAccs.findIndex((u: any) => {
-          const acc = typeof u === 'string' ? u : u?.acc || u?.acc_id;
-          return typeof acc === 'string' && !acc.includes('-');
-        });
-        if (foundIdx !== -1 && foundIdx < predVal.length) {
-          canonicalIdx = foundIdx;
-        }
-      }
+      const canonicalIdx = resolveCanonicalDbnsfpIndex(data, predVal.length);
       return String(predVal[canonicalIdx]);
     }
     return undefined;
@@ -374,6 +397,7 @@ export function parseApiResponse(data: any, queryKey: string): EnrichmentData {
     gnomadAf,
     gnomadAc,
     gnomadAn,
+    ...(gnomadVersion ? { gnomadVersion } : {}),
     caddPhred,
     revelScore,
     amScore,

@@ -51,10 +51,12 @@ export async function resolveGnomadV4(
   try {
     const [exomesData, genomesData] = await Promise.all([
       performFetch(urlExomes).catch((err) => {
+        if (err?.name === 'AbortError' || err?.is429) throw err;
         console.warn('[VariantHandler] UCSC exomes query failed:', err);
         return null;
       }),
       performFetch(urlGenomes).catch((err) => {
+        if (err?.name === 'AbortError' || err?.is429) throw err;
         console.warn('[VariantHandler] UCSC genomes query failed:', err);
         return null;
       }),
@@ -111,7 +113,8 @@ export async function resolveGnomadV4(
         }
       }
     }
-  } catch (e) {
+  } catch (e: any) {
+    if (e?.name === 'AbortError' || e?.is429) throw e;
     console.warn('[VariantHandler] resolveGnomadV4 failed:', e);
   }
 

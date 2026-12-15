@@ -202,15 +202,97 @@ describe('resolveClinVarDirect', () => {
     expect(calledUrl).toContain(encodeURIComponent('"rs113993960"'));
   });
 
-  it('resolves ClinVar directly when queried by HGVSg', async () => {
+  it('resolves ClinVar directly when queried by HGVSg and validates target coordinates', async () => {
+    const brafEsummary = {
+      result: {
+        '13961': {
+          title: 'NM_004333.6(BRAF):c.1799T>A (p.Val600Glu)',
+          germline_classification: {
+            description: 'Pathogenic',
+            review_status: 'reviewed by expert panel',
+          },
+          supporting_submissions: { rcv: ['RCV000015002'] },
+          variation_set: [
+            {
+              variation_loc: [
+                { assembly_name: 'GRCh38', chr: '7', start: '140753336', stop: '140753336', ref: 'A', alt: 'T' },
+                { assembly_name: 'GRCh37', chr: '7', start: '140453136', stop: '140453136', ref: 'A', alt: 'T' },
+              ],
+              variation_xrefs: [{ db_source: 'dbSNP', db_id: '113488022' }],
+            },
+          ],
+        },
+      },
+    };
     sendMessageMock
-      .mockImplementationOnce((_msg: any, _cb: any) => _cb({ success: true, data: ESEARCH_RESPONSE }))
-      .mockImplementationOnce((_msg: any, _cb: any) => _cb({ success: true, data: ESUMMARY_RESPONSE }));
+      .mockImplementationOnce((_msg: any, _cb: any) =>
+        _cb({ success: true, data: { esearchresult: { idlist: ['13961'] } } }),
+      )
+      .mockImplementationOnce((_msg: any, _cb: any) => _cb({ success: true, data: brafEsummary }));
     const result = await resolveClinVarDirect('chr7:g.140753336A>T', 'GRCh38');
     expect(result.clinvarSignificance).toBe('Pathogenic');
+    expect(result.position).toBe('140753336');
     const calledUrl = sendMessageMock.mock.calls[0][0].url as string;
     expect(calledUrl).toContain('esearch.fcgi');
     expect(calledUrl).toContain(encodeURIComponent('"chr7:g.140753336A>T"'));
+  });
+
+  it('rejects ClinVar esummary hits whose variation_loc mismatches the queried build or coordinate', async () => {
+    const customFetch = vi
+      .fn()
+      .mockResolvedValueOnce({ esearchresult: { idlist: ['13961'] } })
+      .mockResolvedValueOnce({
+        result: {
+          '13961': {
+            title: 'NM_004333.6(BRAF):c.1799T>A (p.Val600Glu)',
+            germline_classification: { description: 'Pathogenic' },
+            variation_set: [
+              {
+                // Querying GRCh37 with the GRCh38 coordinate must reject because GRCh37 is 140453136
+                variation_loc: [
+                  { assembly_name: 'GRCh38', chr: '7', start: '140753336', stop: '140753336' },
+                  { assembly_name: 'GRCh37', chr: '7', start: '140453136', stop: '140453136' },
+                ],
+                variation_xrefs: [],
+              },
+            ],
+          },
+        },
+      });
+
+    const result = await resolveClinVarDirect('chr7:g.140753336A>T', 'GRCh37', {
+      performFetch: customFetch,
+      build: 'GRCh37',
+    });
+    expect(result).toEqual({});
+    expect(customFetch).toHaveBeenCalledTimes(2);
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('uses a single-hop build-scoped HGVSg OR query and skips guaranteed-miss fallback for chr genomic inputs', async () => {
+    sendMessageMock.mockImplementation((_msg: any, _cb: any) => {
+      _cb({ success: true, data: { esearchresult: { idlist: [] } } });
+    });
+
+    const id = await searchClinVarByHgvs('chr7:g.140753336A>T', { build: 'GRCh38' });
+    expect(id).toBeNull();
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+
+    const decodedTerm = decodeURIComponent(sendMessageMock.mock.calls[0][0].url as string);
+    expect(decodedTerm).toContain('"chr7:g.140753336A>T"');
+    expect(decodedTerm).toContain('"g.140753336A>T" AND 7[CHR] AND 140753336[CHRPOS38]');
+
+    sendMessageMock.mockClear();
+    await searchClinVarByHgvs('chr7:g.140453136A>T', { build: 'GRCh37' });
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    expect(decodeURIComponent(sendMessageMock.mock.calls[0][0].url as string)).toContain(
+      '"g.140453136A>T" AND 7[CHR] AND 140453136[CHRPOS37]',
+    );
+
+    sendMessageMock.mockClear();
+    await searchClinVarByHgvs('chrM:g.3243A>G', { build: 'GRCh38' });
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    expect(decodeURIComponent(sendMessageMock.mock.calls[0][0].url as string)).toContain('"g.3243A>G" AND MT[CHR]');
   });
 });
 

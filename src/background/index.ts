@@ -26,6 +26,9 @@ import {
   createMemoryArea,
   type KeyValueArea,
 } from './pendingNav';
+import { projectEnrichmentPayload } from './payloadProjection';
+
+const BACKGROUND_FETCH_TIMEOUT_MS = 20_000;
 
 const ALLOWED_DOMAINS = [
   'myvariant.info',
@@ -33,8 +36,11 @@ const ALLOWED_DOMAINS = [
   'grch37.rest.ensembl.org',
   'eutils.ncbi.nlm.nih.gov',
   'api.genome.ucsc.edu',
-  'api.ncbi.nlm.nih.gov'
+  'api.ncbi.nlm.nih.gov',
 ];
+
+const activeFetches = new Map<string, AbortController>();
+const openPanelPorts = new Set<chrome.runtime.Port>();
 
 /**
  * Pending navigations are stored in `chrome.storage.session` (falls back to
@@ -50,14 +56,22 @@ const pendingNavArea: KeyValueArea =
 if (typeof chrome !== 'undefined' && chrome.runtime) {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name === 'variant-handler-panel') {
+      openPanelPorts.add(port);
       chrome.storage.local.set({ variantHandlerPanelOpen: true }).catch(() => {});
       port.onDisconnect.addListener(() => {
-        chrome.storage.local.set({ variantHandlerPanelOpen: false }).catch(() => {});
+        openPanelPorts.delete(port);
+        if (openPanelPorts.size === 0) {
+          chrome.storage.local.set({ variantHandlerPanelOpen: false }).catch(() => {});
+          for (const controller of activeFetches.values()) {
+            controller.abort();
+          }
+          activeFetches.clear();
+        }
       });
     }
   });
 
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message && message.type === 'REGISTER_PENDING_NAV' && typeof message.url === 'string') {
       registerPendingNav(pendingNavArea, message.url)
         .then(() => sendResponse({ success: true }))
@@ -72,27 +86,60 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       return true; // async response
     }
 
+    if (message && message.type === 'ABORT_VARIANT_ENRICHMENT') {
+      if (typeof message.requestId === 'string') {
+        const controller = activeFetches.get(message.requestId);
+        if (controller) {
+          controller.abort();
+          activeFetches.delete(message.requestId);
+        }
+      } else if (message.all === true) {
+        for (const controller of activeFetches.values()) {
+          controller.abort();
+        }
+        activeFetches.clear();
+      }
+      sendResponse({ success: true });
+      return false;
+    }
+
     if (message && message.type === 'FETCH_VARIANT_ENRICHMENT') {
       const urlStr = message.url;
-      
+
       if (!isSafeUrl(urlStr)) {
         sendResponse({ success: false, error: 'Insecure URL scheme rejected. HTTPS is required.' });
         return;
       }
 
+      let parsedUrl: URL;
       try {
-        const parsed = new URL(urlStr);
-        if (!ALLOWED_DOMAINS.includes(parsed.hostname)) {
-          sendResponse({ success: false, error: `Unauthorized target domain: ${parsed.hostname}` });
+        parsedUrl = new URL(urlStr);
+        if (!ALLOWED_DOMAINS.includes(parsedUrl.hostname)) {
+          sendResponse({ success: false, error: `Unauthorized target domain: ${parsedUrl.hostname}` });
           return;
         }
-      } catch (err) {
+      } catch {
         sendResponse({ success: false, error: 'Invalid URL format.' });
         return;
       }
 
+      const requestId = typeof message.requestId === 'string' ? message.requestId : undefined;
+      const controller = new AbortController();
+      if (requestId) {
+        const previous = activeFetches.get(requestId);
+        if (previous) previous.abort();
+        activeFetches.set(requestId, controller);
+      }
+
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, BACKGROUND_FETCH_TIMEOUT_MS);
+
       fetch(urlStr, {
         headers: { Accept: 'application/json' },
+        signal: controller.signal,
       })
         .then(async (res) => {
           if (res.status === 429) {
@@ -137,15 +184,34 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           return res.json();
         })
         .then((data) => {
-          if (data && (data as any).is429) {
+          if (timedOut) {
+            sendResponse({ success: false, error: 'Upstream request timed out after 20s' });
+          } else if (controller.signal.aborted) {
+            sendResponse({ success: false, aborted: true, error: 'Aborted' });
+          } else if (data && (data as any).is429) {
             sendResponse({ success: false, is429: true, retryAfter: (data as any).retryAfter });
           } else {
-            sendResponse({ success: true, data });
+            const projected = projectEnrichmentPayload(parsedUrl.hostname, parsedUrl.pathname, data);
+            sendResponse({ success: true, data: projected });
           }
         })
         .catch((err) => {
+          if (err && (err as Error).name === 'AbortError') {
+            if (timedOut) {
+              sendResponse({ success: false, error: 'Upstream request timed out after 20s' });
+            } else {
+              sendResponse({ success: false, aborted: true, error: 'Aborted' });
+            }
+            return;
+          }
           console.warn('[Variant Handler] Background fetch failed:', err);
-          sendResponse({ success: false, error: err.message || String(err) });
+          sendResponse({ success: false, error: err?.message || String(err) });
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
+          if (requestId && activeFetches.get(requestId) === controller) {
+            activeFetches.delete(requestId);
+          }
         });
       return true; // Keep the message channel open for async response
     }

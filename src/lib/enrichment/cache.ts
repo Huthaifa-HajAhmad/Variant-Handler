@@ -17,6 +17,9 @@ export function isValidCacheEntry(queryKey: string, cached: EnrichmentData | und
   if (!cached) return false;
   const age = Date.now() - cached.fetchedAt;
   if (age >= CACHE_TTL_MS) return false;
+  if (cached.providerStatus && Object.values(cached.providerStatus).includes('error')) {
+    return false;
+  }
   if (cached.enrichmentComplete) return true;
   const isEmpty =
     !cached.rsId &&
@@ -186,7 +189,9 @@ export function deriveQueryKey(parsed: ParsedVariant, build: GenomeBuild): strin
     }
   }
   if (parsed.rsId) {
-    return parsed.rsId;
+    // Derived genomic coordinates, gnomAD v4 availability, and VEP consequences
+    // are assembly-specific, so rsID cache keys must include the target build.
+    return `${parsed.rsId}@${build}`;
   }
   return null;
 }

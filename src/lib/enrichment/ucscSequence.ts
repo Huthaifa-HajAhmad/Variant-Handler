@@ -75,7 +75,8 @@ export async function resolveUcscSequence(
         dna = response.dna.toUpperCase();
         cacheSequence(cacheKey, dna);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || err?.is429) throw err;
       console.warn('[VariantHandler] UCSC Sequence fetch failed:', err);
       return null;
     }
@@ -140,7 +141,8 @@ export async function validateRefAllele(
         dna = res.dna.toUpperCase();
         cacheSequence(cacheKey, dna);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || err?.is429) throw err;
       console.warn('[VariantHandler] UCSC sequence validation query failed:', err);
       return null;
     }

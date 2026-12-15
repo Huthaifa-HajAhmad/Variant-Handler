@@ -55,6 +55,21 @@ interface ClinVarEsSummaryRecord {
   }>;
 }
 
+export interface ExpectedGenomicCoord {
+  chromosome: string;
+  position: string;
+  endPosition?: string;
+  ref?: string;
+  alt?: string;
+}
+
+export interface ClinVarDirectOptions {
+  performFetch?: (url: string) => Promise<any>;
+  build?: GenomeBuild;
+  expectedGenomic?: ExpectedGenomicCoord;
+  throwOnError?: boolean;
+}
+
 const EUTILS_BASE = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
 
 /**
@@ -98,7 +113,11 @@ async function fetchViaBackground(url: string): Promise<any> {
  * Search ClinVar for a variant by dbSNP rsID (e.g. "rs121913529" or "121913529").
  * Returns the first ClinVar variation ID (VCV uid), or null if no match.
  */
-export async function searchClinVarByRsId(rsId: string): Promise<string | null> {
+export async function searchClinVarByRsId(
+  rsId: string,
+  options?: ClinVarDirectOptions,
+): Promise<string | null> {
+  const fetcher = options?.performFetch ?? fetchViaBackground;
   const clean = rsId.trim().toLowerCase();
   const rsWithPrefix = clean.startsWith('rs') ? clean : `rs${clean}`;
   if (!/^rs\d+$/i.test(rsWithPrefix)) return null;
@@ -106,54 +125,77 @@ export async function searchClinVarByRsId(rsId: string): Promise<string | null> 
   // Try 1: Exact quoted rsID term
   const term = `"${rsWithPrefix}"`;
   const url = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(term)}&retmode=json&retmax=1`;
+  let try1Err: unknown = null;
   try {
-    const data = await fetchViaBackground(url);
+    const data = await fetcher(url);
     const ids = data?.esearchresult?.idlist;
     if (Array.isArray(ids) && ids.length > 0) return String(ids[0]);
   } catch (err: any) {
-    if (err?.is429) throw err;
+    if (err?.name === 'AbortError' || err?.is429) throw err;
+    try1Err = err;
     console.warn('[VariantHandler] ClinVar exact rsID search failed:', err);
   }
 
   // Try 2: Unquoted rsID term fallback
   const fallbackUrl = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(rsWithPrefix)}&retmode=json&retmax=1`;
   try {
-    const data = await fetchViaBackground(fallbackUrl);
+    const data = await fetcher(fallbackUrl);
     const ids = data?.esearchresult?.idlist;
     if (Array.isArray(ids) && ids.length > 0) return String(ids[0]);
+    if (try1Err && options?.throwOnError) throw try1Err;
   } catch (err: any) {
-    if (err?.is429) throw err;
+    if (err?.name === 'AbortError' || err?.is429) throw err;
     console.warn('[VariantHandler] ClinVar fallback rsID search failed:', err);
+    if (options?.throwOnError) throw err;
   }
 
   return null;
 }
 
-/**
- * Search ClinVar for a variant by HGVS notation. Returns the first ClinVar
- * variation ID (VCV uid), or null if no match.
- */
-export async function searchClinVarByHgvs(hgvs: string): Promise<string | null> {
+async function searchClinVarIdsByHgvs(
+  hgvs: string,
+  options?: ClinVarDirectOptions,
+): Promise<string[]> {
+  const fetcher = options?.performFetch ?? fetchViaBackground;
   const clean = hgvs.trim();
   if (/^rs\d+$/i.test(clean)) {
-    return searchClinVarByRsId(clean);
+    const rsMatch = await searchClinVarByRsId(clean, options);
+    return rsMatch ? [rsMatch] : [];
   }
   const colonIdx = clean.indexOf(':');
-  if (colonIdx < 0) return null;
+  if (colonIdx < 0) return [];
   const accession = clean.slice(0, colonIdx).trim();
   const change = clean.slice(colonIdx + 1).trim();
-  if (!accession || !change) return null;
+  if (!accession || !change) return [];
 
-  // Try 1: Exact quoted accession:change term (most specific)
-  const term = `"${accession}:${change}"`;
-  const url = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(term)}&retmode=json&retmax=1`;
+  const isGenomicChr = /^chr/i.test(accession) && /^g\./i.test(change);
+
+  // Try 1: Exact quoted accession:change term (single-hop build-scoped OR for chr genomic HGVSg)
+  let term = `"${accession}:${change}"`;
+  if (isGenomicChr) {
+    const rawChrom = accession.replace(/^chr/i, '');
+    const chrom = rawChrom.toUpperCase() === 'M' ? 'MT' : rawChrom;
+    const posMatch = change.match(/^g\.(\d+)/i);
+    const posField = options?.build === 'GRCh37' ? 'CHRPOS37' : 'CHRPOS38';
+    const posClause = posMatch && chrom !== 'MT' ? ` AND ${posMatch[1]}[${posField}]` : '';
+    term = `("${accession}:${change}") OR ("${change}" AND ${chrom}[CHR]${posClause})`;
+  }
+  const retmax = isGenomicChr ? 5 : 1;
+  const url = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(term)}&retmode=json&retmax=${retmax}`;
+  let try1Err: unknown = null;
   try {
-    const data = await fetchViaBackground(url);
+    const data = await fetcher(url);
     const ids = data?.esearchresult?.idlist;
-    if (Array.isArray(ids) && ids.length > 0) return String(ids[0]);
+    if (Array.isArray(ids) && ids.length > 0) return ids.map((id: any) => String(id));
+    if (isGenomicChr) return [];
   } catch (err: any) {
-    if (err?.is429) throw err;
+    if (err?.name === 'AbortError' || err?.is429) throw err;
+    try1Err = err;
     console.warn('[VariantHandler] ClinVar exact HGVS search failed:', err);
+    if (isGenomicChr) {
+      if (options?.throwOnError) throw err;
+      return [];
+    }
   }
 
   // Try 2: Fallback to "Accession" AND "change" (strip c., p., or g. prefix), combined with stripped-chr if applicable
@@ -165,25 +207,113 @@ export async function searchClinVarByHgvs(hgvs: string): Promise<string | null> 
   }
   const fallbackUrl = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(fallbackTerm)}&retmode=json&retmax=1`;
   try {
-    const data = await fetchViaBackground(fallbackUrl);
+    const data = await fetcher(fallbackUrl);
     const ids = data?.esearchresult?.idlist;
-    if (Array.isArray(ids) && ids.length > 0) return String(ids[0]);
+    if (Array.isArray(ids) && ids.length > 0) return ids.map((id: any) => String(id));
+    if (try1Err && options?.throwOnError) throw try1Err;
   } catch (err: any) {
-    if (err?.is429) throw err;
+    if (err?.name === 'AbortError' || err?.is429) throw err;
     console.warn('[VariantHandler] ClinVar fallback HGVS search failed:', err);
+    if (options?.throwOnError) throw err;
   }
 
-  return null;
+  return [];
 }
 
 /**
- * Fetch the ClinVar variation summary for a VCV uid and extract the fields the
- * enrichment layer needs for the requested genome build.
+ * Search ClinVar for a variant by HGVS notation. Returns the first ClinVar
+ * variation ID (VCV uid), or null if no match.
  */
-export async function fetchClinVarSummary(vcvId: string, build: GenomeBuild): Promise<ClinVarDirectResult> {
-  const url = `${EUTILS_BASE}/esummary.fcgi?db=clinvar&id=${encodeURIComponent(vcvId)}&retmode=json`;
-  const data = await fetchViaBackground(url);
-  const rec: ClinVarEsSummaryRecord | undefined = data?.result?.[vcvId];
+export async function searchClinVarByHgvs(
+  hgvs: string,
+  options?: ClinVarDirectOptions,
+): Promise<string | null> {
+  const ids = await searchClinVarIdsByHgvs(hgvs, options);
+  return ids[0] ?? null;
+}
+
+function normClinVarChr(chr?: string): string {
+  const stripped = (chr || '').trim().replace(/^chr/i, '').toUpperCase();
+  return stripped === 'M' ? 'MT' : stripped;
+}
+
+function isTargetAssemblyMatch(assemblyName: string, targetAssembly: string): boolean {
+  return (
+    assemblyName === targetAssembly ||
+    assemblyName.startsWith(targetAssembly) ||
+    assemblyName.includes(targetAssembly)
+  );
+}
+
+function matchesExpectedGenomic(
+  rec: ClinVarEsSummaryRecord,
+  targetAssembly: string,
+  expected: ExpectedGenomicCoord,
+): boolean {
+  const expChr = normClinVarChr(expected.chromosome);
+  const expStop = expected.endPosition ?? expected.position;
+
+  if (expected.ref && expected.alt && typeof rec.title === 'string') {
+    const gTitleRegex = new RegExp(`:g\\.${expected.position}([ACGTN]+)>([ACGTN]+)`, 'i');
+    const gMatch = rec.title.match(gTitleRegex);
+    if (
+      gMatch &&
+      (gMatch[1].toUpperCase() !== expected.ref.toUpperCase() ||
+        gMatch[2].toUpperCase() !== expected.alt.toUpperCase())
+    ) {
+      return false;
+    }
+  }
+
+  for (const vs of rec.variation_set ?? []) {
+    for (const loc of vs.variation_loc ?? []) {
+      const assembly = loc.assembly_name || '';
+      const locChr = normClinVarChr(loc.chr);
+      const assemblyOk =
+        isTargetAssemblyMatch(assembly, targetAssembly) ||
+        (expChr === 'MT' && locChr === 'MT');
+      if (!assemblyOk) continue;
+      if (locChr !== expChr) continue;
+      if (loc.start !== expected.position) continue;
+      if (loc.stop && loc.stop !== expStop) continue;
+      if (loc.ref && expected.ref && loc.ref.toUpperCase() !== expected.ref.toUpperCase()) continue;
+      if (loc.alt && expected.alt && loc.alt.toUpperCase() !== expected.alt.toUpperCase()) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Fetch the ClinVar variation summary for a VCV uid (or comma-separated candidate
+ * uids) and extract the fields the enrichment layer needs for the requested genome build.
+ */
+export async function fetchClinVarSummary(
+  vcvId: string,
+  build: GenomeBuild,
+  options?: ClinVarDirectOptions,
+): Promise<ClinVarDirectResult> {
+  const fetcher = options?.performFetch ?? fetchViaBackground;
+  const candidateIds = vcvId
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (candidateIds.length === 0) return {};
+
+  const url = `${EUTILS_BASE}/esummary.fcgi?db=clinvar&id=${encodeURIComponent(candidateIds.join(','))}&retmode=json`;
+  const data = await fetcher(url);
+
+  const targetAssembly = build === 'GRCh37' ? 'GRCh37' : 'GRCh38';
+  let rec: ClinVarEsSummaryRecord | undefined;
+  for (const cid of candidateIds) {
+    const candidateRec: ClinVarEsSummaryRecord | undefined = data?.result?.[cid];
+    if (!candidateRec) continue;
+    if (options?.expectedGenomic && !matchesExpectedGenomic(candidateRec, targetAssembly, options.expectedGenomic)) {
+      continue;
+    }
+    rec = candidateRec;
+    break;
+  }
   if (!rec) return {};
 
   const result: ClinVarDirectResult = {};
@@ -224,7 +354,6 @@ export async function fetchClinVarSummary(vcvId: string, build: GenomeBuild): Pr
   }
 
   // Genomic coordinates for the requested build + dbSNP rsID
-  const targetAssembly = build === 'GRCh37' ? 'GRCh37' : 'GRCh38';
   for (const vs of rec.variation_set ?? []) {
     // dbSNP rsID
     if (!result.rsId) {
@@ -239,7 +368,7 @@ export async function fetchClinVarSummary(vcvId: string, build: GenomeBuild): Pr
     if (!result.position) {
       for (const loc of vs.variation_loc ?? []) {
         const assembly = loc.assembly_name || '';
-        if ((assembly === targetAssembly || assembly.startsWith(targetAssembly) || assembly.includes(targetAssembly)) && loc.chr && loc.start) {
+        if (isTargetAssemblyMatch(assembly, targetAssembly) && loc.chr && loc.start) {
           result.chromosome = loc.chr.replace(/^chr/i, '');
           result.position = loc.start;
           break;
@@ -255,19 +384,51 @@ export async function fetchClinVarSummary(vcvId: string, build: GenomeBuild): Pr
 /**
  * One-shot helper: search by HGVS, HGVSg, or rsID then fetch the summary.
  */
-export async function resolveClinVarDirect(query: string, build: GenomeBuild): Promise<ClinVarDirectResult> {
+export async function resolveClinVarDirect(
+  query: string,
+  build: GenomeBuild,
+  options?: ClinVarDirectOptions,
+): Promise<ClinVarDirectResult> {
   try {
     const clean = query.trim();
-    let vcvId: string | null = null;
-    if (/^rs\d+$/i.test(clean)) {
-      vcvId = await searchClinVarByRsId(clean);
-    } else {
-      vcvId = await searchClinVarByHgvs(clean);
+    let expectedGenomic = options?.expectedGenomic;
+    if (!expectedGenomic) {
+      const gMatch = clean.match(
+        /^chr(2[0-2]|1[0-9]|[1-9]|X|Y|MT|M):g\.(\d+)(?:_(\d+))?(?:([ACGTN]+)>([ACGTN]+))?/i,
+      );
+      if (gMatch) {
+        const pos = gMatch[2];
+        const ref = gMatch[4];
+        const alt = gMatch[5];
+        const endPosition =
+          gMatch[3] || (ref && ref.length > 1 ? String(Number(pos) + ref.length - 1) : pos);
+        expectedGenomic = {
+          chromosome: gMatch[1],
+          position: pos,
+          endPosition,
+          ...(ref ? { ref } : {}),
+          ...(alt ? { alt } : {}),
+        };
+      }
     }
-    if (!vcvId) return {};
-    return await fetchClinVarSummary(vcvId, build);
+
+    const mergedOpts: ClinVarDirectOptions = {
+      ...options,
+      build: options?.build ?? build,
+      ...(expectedGenomic ? { expectedGenomic } : {}),
+    };
+
+    if (/^rs\d+$/i.test(clean)) {
+      const vcvId = await searchClinVarByRsId(clean, mergedOpts);
+      if (!vcvId) return {};
+      return await fetchClinVarSummary(vcvId, build, mergedOpts);
+    }
+
+    const candidateIds = await searchClinVarIdsByHgvs(clean, mergedOpts);
+    if (candidateIds.length === 0) return {};
+    return await fetchClinVarSummary(candidateIds.join(','), build, mergedOpts);
   } catch (err: any) {
-    if (err.is429) throw err;
+    if (err?.name === 'AbortError' || err?.is429 || options?.throwOnError) throw err;
     console.warn('[VariantHandler] ClinVar direct resolution failed:', err);
     return {};
   }

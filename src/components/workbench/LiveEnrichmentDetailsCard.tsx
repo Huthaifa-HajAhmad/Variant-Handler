@@ -79,32 +79,34 @@ export default function LiveEnrichmentDetailsCard({
 
   const rowValCls = `font-mono text-xs break-all select-text font-semibold ${isLight ? 'text-slate-900' : 'text-slate-100'}`;
 
-  if (enrichmentLoading) {
+  const pulseCls = `rounded animate-pulse motion-reduce:animate-none ${isLight ? 'bg-slate-200' : 'bg-slate-800'}`;
+
+  if (enrichmentLoading && !enrichment) {
     return (
       <>
         <div className={cellBaseCls}>
           <span className={`text-[10px] uppercase font-bold tracking-wider font-sans ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`}>
             Gene Symbol
           </span>
-          <div className={`h-4 w-12 rounded mt-1.5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'} animate-pulse`} />
+          <div className={`h-4 w-12 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading gene symbol" />
         </div>
         <div className={cellBaseCls}>
           <span className={`text-[10px] uppercase font-bold tracking-wider font-sans ${isLight ? 'text-sky-600' : 'text-sky-400'}`}>
             dbSNP ID
           </span>
-          <div className={`h-4 w-16 rounded mt-1.5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'} animate-pulse`} />
+          <div className={`h-4 w-16 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading dbSNP ID" />
         </div>
         <div className={cellBaseCls}>
           <span className={`text-[10px] uppercase font-bold tracking-wider font-sans ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>
             gnomAD (AC/AN)
           </span>
-          <div className={`h-4 w-20 rounded mt-1.5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'} animate-pulse`} />
+          <div className={`h-4 w-20 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading population frequencies" />
         </div>
         <div className={cellBaseCls}>
           <span className={`text-[10px] uppercase font-bold tracking-wider font-sans ${isLight ? 'text-rose-600' : 'text-rose-400'}`}>
             ClinVar Status
           </span>
-          <div className={`h-4 w-24 rounded mt-1.5 ${isLight ? 'bg-slate-200' : 'bg-slate-800'} animate-pulse`} />
+          <div className={`h-4 w-24 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading ClinVar status" />
         </div>
       </>
     );
@@ -112,7 +114,24 @@ export default function LiveEnrichmentDetailsCard({
 
   if (!enrichment) return null;
 
+  const ps = enrichment.providerStatus;
+  const mvPending = enrichmentLoading && (!ps?.myvariant || ps.myvariant === 'pending');
+  const vepPending = enrichmentLoading && (!ps?.vep || ps.vep === 'pending');
+  const clinvarPending = enrichmentLoading && (!ps?.clinvar || ps.clinvar === 'pending');
+  const v4Skipped = ps?.gnomadV4 === 'skipped';
+  const v4Pending = enrichmentLoading && !v4Skipped && (!ps?.gnomadV4 || ps.gnomadV4 === 'pending');
+  const alfaSkipped = ps?.alfa === 'skipped';
+  const alfaPending = enrichmentLoading && !alfaSkipped && (!ps?.alfa || ps.alfa === 'pending');
+
   const clinvarBadge = clinvarSignificanceBadge(enrichment.clinvarSignificance, isLight);
+  const hasGnomadFreq =
+    enrichment.gnomadAf !== undefined ||
+    enrichment.gnomadV4ExomeAf !== undefined ||
+    enrichment.gnomadV4GenomeAf !== undefined;
+  const hasAlfaFreq = enrichment.alfaAf !== undefined;
+  const anyFreqPending = mvPending || v4Pending || alfaPending;
+  const anyFreqError =
+    ps?.myvariant === 'error' || ps?.gnomadV4 === 'error' || ps?.alfa === 'error';
 
   return (
     <>
@@ -133,7 +152,15 @@ export default function LiveEnrichmentDetailsCard({
           )}
         </div>
         <div className="mt-1">
-          <span className={rowValCls}>{enrichment.geneSymbol || '—'}</span>
+          {enrichment.geneSymbol ? (
+            <span className={rowValCls}>{enrichment.geneSymbol}</span>
+          ) : mvPending || vepPending ? (
+            <div className={`h-4 w-12 mt-0.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading gene symbol" />
+          ) : ps?.myvariant === 'error' && ps?.vep === 'error' ? (
+            <span className="text-[10px] text-amber-600 dark:text-amber-400 italic">Unavailable</span>
+          ) : (
+            <span className={rowValCls}>—</span>
+          )}
         </div>
       </div>
 
@@ -163,7 +190,15 @@ export default function LiveEnrichmentDetailsCard({
           )}
         </div>
         <div className="mt-1">
-          <span className={rowValCls}>{enrichment.rsId || '—'}</span>
+          {enrichment.rsId ? (
+            <span className={rowValCls}>{enrichment.rsId}</span>
+          ) : mvPending || clinvarPending ? (
+            <div className={`h-4 w-16 mt-0.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading dbSNP ID" />
+          ) : ps?.myvariant === 'error' && ps?.clinvar === 'error' ? (
+            <span className="text-[10px] text-amber-600 dark:text-amber-400 italic">Unavailable</span>
+          ) : (
+            <span className={rowValCls}>—</span>
+          )}
         </div>
       </div>
 
@@ -174,52 +209,83 @@ export default function LiveEnrichmentDetailsCard({
         }`}>
           gnomAD (AC/AN)
         </span>
-        {enrichment.gnomadAf === undefined && enrichment.gnomadV4ExomeAf === undefined && enrichment.gnomadV4GenomeAf === undefined ? (
-          <div className="mt-1.5 py-1 text-[10px] text-slate-400 dark:text-slate-500 italic flex items-center justify-center font-normal">
-            Not found in gnomAD
-          </div>
+        {!hasGnomadFreq && !hasAlfaFreq ? (
+          anyFreqPending ? (
+            <div className={`h-4 w-20 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading population frequencies" />
+          ) : anyFreqError ? (
+            <div className="mt-1.5 py-1 text-[10px] text-amber-600 dark:text-amber-400 italic flex items-center justify-center font-normal">
+              Unavailable — refresh to retry
+            </div>
+          ) : (
+            <div className="mt-1.5 py-1 text-[10px] text-slate-400 dark:text-slate-500 italic flex items-center justify-center font-normal">
+              Not found in gnomAD
+            </div>
+          )
         ) : (
           <div className="mt-1 flex flex-col gap-1 text-[10px]">
-            {/* v3 */}
+            {/* MyVariant gnomAD (v3 / v2.1 Genome / v2.1 Exome) */}
             <div className="flex items-center justify-between">
-              <span className="text-slate-400 dark:text-slate-500 font-normal">v3:</span>
+              <span className="text-slate-400 dark:text-slate-500 font-normal">
+                {enrichment.gnomadVersion ?? 'v3'}:
+              </span>
               {enrichment.gnomadAf !== undefined ? (
                 <span className="font-mono font-semibold" style={{ color: afColor(enrichment.gnomadAf) }}>
                   {formatAfOrCount(enrichment.gnomadAf, enrichment.gnomadAc, enrichment.gnomadAn)}
                 </span>
+              ) : mvPending ? (
+                <span className="text-slate-400 italic">…</span>
+              ) : ps?.myvariant === 'error' ? (
+                <span className="text-amber-600 dark:text-amber-400 italic">Unavailable</span>
               ) : (
                 <span className="text-slate-400 italic">Not found</span>
               )}
             </div>
-            {/* v4.1 Exome */}
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 dark:text-slate-500 font-normal">v4 Exome:</span>
-              {enrichment.gnomadV4ExomeAf !== undefined ? (
-                <span className="font-mono font-semibold" style={{ color: afColor(enrichment.gnomadV4ExomeAf) }}>
-                  {formatAfOrCount(enrichment.gnomadV4ExomeAf, enrichment.gnomadV4ExomeAc, enrichment.gnomadV4ExomeAn)}
-                </span>
-              ) : (
-                <span className="text-slate-400 italic">Not found</span>
-              )}
-            </div>
-            {/* v4.1 Genome */}
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 dark:text-slate-500 font-normal">v4 Genome:</span>
-              {enrichment.gnomadV4GenomeAf !== undefined ? (
-                <span className="font-mono font-semibold" style={{ color: afColor(enrichment.gnomadV4GenomeAf) }}>
-                  {formatAfOrCount(enrichment.gnomadV4GenomeAf, enrichment.gnomadV4GenomeAc, enrichment.gnomadV4GenomeAn)}
-                </span>
-              ) : (
-                <span className="text-slate-400 italic">Not found</span>
-              )}
-            </div>
+            {/* v4.1 Exome & Genome (GRCh38 SNVs only) */}
+            {!v4Skipped && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 dark:text-slate-500 font-normal">v4 Exome:</span>
+                  {enrichment.gnomadV4ExomeAf !== undefined ? (
+                    <span className="font-mono font-semibold" style={{ color: afColor(enrichment.gnomadV4ExomeAf) }}>
+                      {formatAfOrCount(enrichment.gnomadV4ExomeAf, enrichment.gnomadV4ExomeAc, enrichment.gnomadV4ExomeAn)}
+                    </span>
+                  ) : v4Pending ? (
+                    <span className="text-slate-400 italic">…</span>
+                  ) : ps?.gnomadV4 === 'error' ? (
+                    <span className="text-amber-600 dark:text-amber-400 italic">Unavailable</span>
+                  ) : (
+                    <span className="text-slate-400 italic">Not found</span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 dark:text-slate-500 font-normal">v4 Genome:</span>
+                  {enrichment.gnomadV4GenomeAf !== undefined ? (
+                    <span className="font-mono font-semibold" style={{ color: afColor(enrichment.gnomadV4GenomeAf) }}>
+                      {formatAfOrCount(enrichment.gnomadV4GenomeAf, enrichment.gnomadV4GenomeAc, enrichment.gnomadV4GenomeAn)}
+                    </span>
+                  ) : v4Pending ? (
+                    <span className="text-slate-400 italic">…</span>
+                  ) : ps?.gnomadV4 === 'error' ? (
+                    <span className="text-amber-600 dark:text-amber-400 italic">Unavailable</span>
+                  ) : (
+                    <span className="text-slate-400 italic">Not found</span>
+                  )}
+                </div>
+              </>
+            )}
             {/* NCBI ALFA */}
-            {enrichment.alfaAf !== undefined && (
+            {(hasAlfaFreq || alfaPending || ps?.alfa === 'error') && (
               <div className="flex items-center justify-between pt-0.5">
                 <span className="text-slate-400 dark:text-slate-500 font-normal">ALFA:</span>
-                <span className="font-mono font-semibold" style={{ color: afColor(enrichment.alfaAf) }}>
-                  {formatAf(enrichment.alfaAf)}
-                </span>
+                {hasAlfaFreq ? (
+                  <span className="font-mono font-semibold" style={{ color: afColor(enrichment.alfaAf!) }}>
+                    {formatAf(enrichment.alfaAf!)}
+                  </span>
+                ) : alfaPending ? (
+                  <span className="text-slate-400 italic">…</span>
+                ) : (
+                  <span className="text-amber-600 dark:text-amber-400 italic">Unavailable</span>
+                )}
               </div>
             )}
           </div>
@@ -262,6 +328,12 @@ export default function LiveEnrichmentDetailsCard({
                   {enrichment.clinvarReview}
                 </span>
               )}
+            </div>
+          ) : clinvarPending ? (
+            <div className={`h-4 w-24 mt-0.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading ClinVar status" />
+          ) : ps?.clinvar === 'error' ? (
+            <div className="py-1 text-[10px] text-amber-600 dark:text-amber-400 italic flex items-center justify-center font-normal">
+              Unavailable — refresh to retry
             </div>
           ) : (
             <div className="py-1 text-[10px] text-slate-400 dark:text-slate-500 italic flex items-center justify-center font-normal">

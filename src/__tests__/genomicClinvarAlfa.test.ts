@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -144,7 +145,8 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
     // ClinVar direct must be called with HGVSg or genomic query
     expect(mockClinVarDirect).toHaveBeenCalledWith(
       expect.stringMatching(/^chr7:g\.140753336A>T/),
-      'GRCh38'
+      'GRCh38',
+      expect.objectContaining({ performFetch: expect.any(Function), build: 'GRCh38' }),
     );
     // And since ClinVar returned an rsId, ALFA should also run
     expect(mockAlfa).toHaveBeenCalledWith('rs99999999', 'T', expect.any(Function));
@@ -227,7 +229,11 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
       await hookResult.lookupInstantly(parsed, 'GRCh38');
     });
 
-    expect(mockClinVarDirect).toHaveBeenCalledWith('NM_000492.4:c.1521_1523del', 'GRCh38');
+    expect(mockClinVarDirect).toHaveBeenCalledWith(
+      'NM_000492.4:c.1521_1523del',
+      'GRCh38',
+      expect.objectContaining({ performFetch: expect.any(Function), build: 'GRCh38' }),
+    );
     expect(hookResult.enrichment?.clinvarSignificance).toBe('Pathogenic');
   });
 

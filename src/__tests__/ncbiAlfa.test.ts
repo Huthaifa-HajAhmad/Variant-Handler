@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { resolveNcbiAlfa } from '../lib/ncbiAlfa';
+import { projectEnrichmentPayload } from '../background/payloadProjection';
 
 const SAMPLE_REFSNP_RESPONSE = {
   primary_snapshot_data: {
@@ -59,5 +60,33 @@ describe('resolveNcbiAlfa', () => {
     err429.retryAfter = 10;
     const fetchMock = vi.fn().mockRejectedValue(err429);
     await expect(resolveNcbiAlfa('rs1801133', 'A', fetchMock)).rejects.toThrow('Too many requests');
+  });
+
+  it('projects oversized NCBI refsnp payloads down to dbGaP_PopFreq fields while preserving resolveNcbiAlfa compatibility', async () => {
+    const bloatedPayload = {
+      refsnp_id: '113488022',
+      huge_unused_blob: 'x'.repeat(50000),
+      primary_snapshot_data: {
+        placements_with_allele: new Array(100).fill({ seq_id: 'NC_000007.14' }),
+        allele_annotations: [
+          {
+            clinical: [{ disease_names: ['Melanoma'] }],
+            frequency: [
+              { study_name: '1000Genomes', allele_count: 1, total_count: 5000, observation: { inserted_sequence: 'T' } },
+              { study_name: 'dbGaP_PopFreq', allele_count: 12, total_count: 240000, observation: { inserted_sequence: 'T', deleted_sequence: 'A', seq_id: 'NC_000007.14' } },
+            ],
+          },
+          {
+            frequency: [{ study_name: 'GnomAD', allele_count: 3, total_count: 100000, observation: { inserted_sequence: 'T' } }],
+          },
+        ],
+      },
+    };
+
+    const projected = projectEnrichmentPayload('api.ncbi.nlm.nih.gov', '/variation/v0/refsnp/113488022', bloatedPayload);
+    expect(JSON.stringify(projected).length).toBeLessThan(300);
+
+    const parsed = await resolveNcbiAlfa('rs113488022', 'T', async () => projected);
+    expect(parsed.alfaAf).toBeCloseTo(12 / 240000);
   });
 });

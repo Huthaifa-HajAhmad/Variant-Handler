@@ -7,12 +7,16 @@
 
 import { ParsedVariant, GenomeBuild } from '../parser';
 
+export type EnrichmentProvider = 'myvariant' | 'vep' | 'clinvar' | 'gnomadV4' | 'alfa';
+export type ProviderStatus = 'pending' | 'ok' | 'skipped' | 'error';
+
 export interface EnrichmentData {
   rsId?: string;
   geneSymbol?: string;
   gnomadAf?: number;      // allele frequency (0–1)
-  gnomadAc?: number;      // allele count (v2.1)
-  gnomadAn?: number;      // allele number (v2.1)
+  gnomadAc?: number;      // allele count (v2.1 / v3)
+  gnomadAn?: number;      // allele number (v2.1 / v3)
+  gnomadVersion?: string; // Dataset label e.g. 'v3 Genome', 'v2.1 Genome', 'v2.1 Exome'
   gnomadV4ExomeAf?: number;
   gnomadV4ExomeAc?: number;
   gnomadV4ExomeAn?: number;
@@ -36,7 +40,8 @@ export interface EnrichmentData {
   vepError?: string;      // Ensembl VEP mapping warning/error message
   source: 'myvariant' | 'ensembl' | 'clinvar' | 'both' | 'none';
   fetchedAt: number;      // Unix ms — used for 24 h TTL
-  enrichmentComplete?: boolean; // True when pipeline completed cleanly (prevents re-fetching novel/intergenic variants)
+  enrichmentComplete?: boolean; // True when all attempted providers finished without error
+  providerStatus?: Partial<Record<EnrichmentProvider, ProviderStatus>>;
 }
 
 export interface UseVariantEnrichmentResult {

@@ -277,7 +277,13 @@ export default function VariantWorkbench({
             />
           )}
 
-          {liveEnrichmentEnabled && parsed.isValid && !enrichmentLoading && enrichment && (
+          {liveEnrichmentEnabled &&
+            parsed.isValid &&
+            enrichment &&
+            (!enrichmentLoading ||
+              enrichment.caddPhred !== undefined ||
+              enrichment.revelScore !== undefined ||
+              enrichment.amScore !== undefined) && (
             <InSilicoPredictorsCard
               enrichment={enrichment}
               isLight={isLight}
@@ -286,7 +292,7 @@ export default function VariantWorkbench({
             />
           )}
 
-          {liveEnrichmentEnabled && parsed.isValid && !enrichmentLoading && enrichment?.refMismatch && (
+          {liveEnrichmentEnabled && parsed.isValid && enrichment?.refMismatch && (
             <div className={`col-span-2 p-2 rounded-xl border text-[10px] font-medium flex items-center gap-1.5 ${
               isLight ? 'bg-amber-50/80 border-amber-200 text-amber-800' : 'bg-amber-950/30 border-amber-900/50 text-amber-300'
             }`}>

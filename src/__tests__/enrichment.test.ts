@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * Variant Handler — Enrichment hook unit tests (N8)
  *
@@ -11,7 +12,14 @@
 import { describe, it, expect, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { useVariantEnrichment, parseApiResponse, deriveQueryKey, resolveUcscSequence, validateRefAllele } from '../hooks/useVariantEnrichment';
+import {
+  useVariantEnrichment,
+  parseApiResponse,
+  deriveQueryKey,
+  clearEnrichmentCache,
+  resolveUcscSequence,
+  validateRefAllele,
+} from '../hooks/useVariantEnrichment';
 import { parseVariant } from '../lib/parser';
 
 describe('deriveQueryKey — build suffix (T12)', () => {
@@ -36,11 +44,11 @@ describe('deriveQueryKey — build suffix (T12)', () => {
     expect(deriveQueryKey(parsed, 'GRCh38')).not.toBe(deriveQueryKey(parsed, 'GRCh37'));
   });
 
-  it('derives a query key directly for rsID inputs', () => {
+  it('derives a build-scoped query key for rsID inputs so switching GRCh38/GRCh37 refetches', () => {
     const parsed = parseVariant('rs113488022');
     expect(parsed.rsId).toBe('rs113488022');
-    expect(deriveQueryKey(parsed, 'GRCh38')).toBe('rs113488022');
-    expect(deriveQueryKey(parsed, 'GRCh37')).toBe('rs113488022');
+    expect(deriveQueryKey(parsed, 'GRCh38')).toBe('rs113488022@GRCh38');
+    expect(deriveQueryKey(parsed, 'GRCh37')).toBe('rs113488022@GRCh37');
   });
 
   it('returns null when there is not enough data to query', () => {
@@ -227,24 +235,30 @@ describe('validateRefAllele', () => {
     expect(res).not.toContain('wrong genome build');
   });
 
-  describe('parseApiResponse — gnomadAf fallback', () => {
-    it('uses gnomad_genome.af.af if present', () => {
+  describe('parseApiResponse — gnomadAf fallback and dataset version labels', () => {
+    it('uses gnomad_genome.af.af if present and labels v3 Genome (hg38) vs v2.1 Genome (hg19)', () => {
       const data = {
         _id: 'chr7:g.1A>T',
         gnomad_genome: { af: { af: 0.001 } },
         gnomad_exome: { af: { af: 0.002 } }
       };
-      const result = parseApiResponse(data, 'chr7:g.1A>T');
-      expect(result.gnomadAf).toBe(0.001);
+      const hg38 = parseApiResponse(data, 'chr7:g.1A>T@GRCh38', 'hg38');
+      expect(hg38.gnomadAf).toBe(0.001);
+      expect(hg38.gnomadVersion).toBe('v3 Genome');
+
+      const hg19 = parseApiResponse(data, 'chr7:g.1A>T@GRCh37', 'hg19');
+      expect(hg19.gnomadAf).toBe(0.001);
+      expect(hg19.gnomadVersion).toBe('v2.1 Genome');
     });
 
-    it('falls back to gnomad_exome.af.af if genome is missing', () => {
+    it('falls back to gnomad_exome.af.af and labels v2.1 Exome if genome is missing', () => {
       const data = {
         _id: 'chr7:g.1A>T',
         gnomad_exome: { af: { af: 0.002 } }
       };
-      const result = parseApiResponse(data, 'chr7:g.1A>T');
+      const result = parseApiResponse(data, 'chr7:g.1A>T@GRCh38', 'hg38');
       expect(result.gnomadAf).toBe(0.002);
+      expect(result.gnomadVersion).toBe('v2.1 Exome');
     });
 
     it('returns undefined if both are missing', () => {
@@ -253,11 +267,12 @@ describe('validateRefAllele', () => {
       };
       const result = parseApiResponse(data, 'chr7:g.1A>T');
       expect(result.gnomadAf).toBeUndefined();
+      expect(result.gnomadVersion).toBeUndefined();
     });
   });
 
-  describe('parseApiResponse — AlphaMissense canonical prioritization', () => {
-    it('prioritizes canonical UniProt accession without dash suffix', () => {
+  describe('parseApiResponse — canonical UniProt prioritization for AlphaMissense and REVEL', () => {
+    it('prioritizes canonical UniProt accession without dash suffix for AlphaMissense and REVEL arrays', () => {
       const data = {
         _id: 'chr2:g.10815934C>T',
         dbnsfp: {
@@ -265,13 +280,17 @@ describe('validateRefAllele', () => {
             { acc: 'Q9BSC4-2' },
             { acc: 'Q9BSC4' }
           ],
+          revel: {
+            score: [0.12, 0.94]
+          },
           alphamissense: {
             score: [0.7501, 0.922],
-            pred: ['P', 'P']
+            pred: ['B', 'P']
           }
         }
       };
       const result = parseApiResponse(data, 'chr2:g.10815934C>T');
+      expect(result.revelScore).toBe(0.94);
       expect(result.amScore).toBe(0.922);
       expect(result.amPred).toBe('P');
     });
@@ -317,8 +336,9 @@ describe('validateRefAllele', () => {
   });
 
   describe('useVariantEnrichment hook — instant lookup & abort', () => {
-    it('allows instant lookup and cancels pending requests immediately', async () => {
+    it('dispatches exact concurrent wave-1 providers and cancels every pending request 1:1 on instant switch', async () => {
       (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+      await clearEnrichmentCache();
       const sendMessageMock = vi.fn();
       (globalThis as any).chrome = {
         runtime: { id: 'test', sendMessage: sendMessageMock, lastError: undefined },
@@ -330,6 +350,10 @@ describe('validateRefAllele', () => {
       });
 
       sendMessageMock.mockImplementation((msg: any, cb: any) => {
+        if (msg.type === 'ABORT_VARIANT_ENRICHMENT') {
+          cb?.({ success: true });
+          return;
+        }
         delayPromise.then(() => {
           cb({ success: true, data: { _id: msg.url } });
         });
@@ -345,27 +369,39 @@ describe('validateRefAllele', () => {
       document.body.appendChild(container);
       const root = createRoot(container);
 
-      const parsed1 = parseVariant('chr7:g.140753336A>T');
+      const parsed1 = parseVariant('chr1:g.55516888G>A');
       const parsed2 = parseVariant('chr12:g.102867025C>T');
 
       await act(async () => {
         root.render(React.createElement(TestComponent, { parsed: parsed1, enabled: true, build: "GRCh38" }));
       });
 
-      // Bypasses debounce timer, starts fetch instantly
+      // Bypasses debounce timer, starts concurrent provider wave instantly
       await act(async () => {
         hookResult.lookupInstantly(parsed1, 'GRCh38');
       });
 
       expect(hookResult.isLoading).toBe(true);
-      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+      const wave1Urls = sendMessageMock.mock.calls
+        .filter((c: any[]) => c[0]?.type === 'FETCH_VARIANT_ENRICHMENT')
+        .map((c: any[]) => c[0].url as string);
+      expect(wave1Urls.length).toBe(6);
+      expect(wave1Urls.some((u) => u.includes('api.genome.ucsc.edu/getData/sequence'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('myvariant.info/v1/variant/'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('/vep/homo_sapiens/region/'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('gnomadExomesVariantsV4_1'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('gnomadGenomesVariantsV4_1'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi'))).toBe(true);
 
-      // Pastes next coordinates, cancels active lookup, and starts new query instantly
+      // Pastes next coordinates, cancels every active wave-1 request, and starts new query instantly
       await act(async () => {
         hookResult.lookupInstantly(parsed2, 'GRCh38');
       });
 
-      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+      const wave2Fetches = sendMessageMock.mock.calls.filter((c: any[]) => c[0]?.type === 'FETCH_VARIANT_ENRICHMENT').length;
+      const abortCalls = sendMessageMock.mock.calls.filter((c: any[]) => c[0]?.type === 'ABORT_VARIANT_ENRICHMENT').length;
+      expect(abortCalls).toBe(wave1Urls.length);
+      expect(wave2Fetches).toBe(wave1Urls.length * 2);
 
       await act(async () => {
         resolvePromise();
