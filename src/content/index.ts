@@ -3,10 +3,9 @@
  * Exposes page actions (Autofill, Highlight) to the side panel without cluttering
  * host page DOMs with visual buttons.
  */
-import { formatOneLetterProtein } from '../lib/aminoAcids';
 import { hostIs, isMobiDetailsHost } from '../utils/hostMatch';
 import { fillIntervarForm } from './intervarForm';
-import { highlightRow } from './highlight';
+import { highlightRow, findMatchingVariantElement } from './highlight';
 
 let isClearFiltersPending = false;
 
@@ -426,48 +425,11 @@ function maybeSetFranklinAssembly(genomeBuild?: string): void {
   setFranklinAssembly(genomeBuild);
 }
 
-function convert3To1Letter(proteinChange: string): string | null {
-  const oneLetter = formatOneLetterProtein(proteinChange);
-  return oneLetter ? `p.${oneLetter}` : null;
-}
-
 function findAndHighlightProteinChange(proteinChange: string): boolean {
-  const term3 = proteinChange.trim();
-  const term3NoPrefix = term3.startsWith('p.') ? term3.slice(2) : term3;
-  const term1 = convert3To1Letter(term3);
-  const term1NoPrefix = term1 && term1.startsWith('p.') ? term1.slice(2) : null;
+  const root = document.body || document.documentElement;
+  if (!root) return false;
 
-  const searchTerms = [term3, term3NoPrefix];
-  if (term1) searchTerms.push(term1);
-  if (term1NoPrefix) searchTerms.push(term1NoPrefix);
-
-  const candidates = Array.from(document.querySelectorAll('td, span, div, a, tr')) as HTMLElement[];
-  let matchElement: HTMLElement | null = null;
-
-  for (const term of searchTerms) {
-    const lowerTerm = term.toLowerCase();
-    const found = candidates.find(el => {
-      const text = (el.textContent ?? '').trim().toLowerCase();
-      return text === lowerTerm;
-    });
-    if (found) {
-      matchElement = found;
-      break;
-    }
-  }
-
-  if (!matchElement) {
-    const tds = Array.from(document.querySelectorAll('td')) as HTMLElement[];
-    for (const term of searchTerms) {
-      const lowerTerm = term.toLowerCase();
-      const found = tds.find(el => (el.textContent ?? '').trim().toLowerCase().includes(lowerTerm));
-      if (found) {
-        matchElement = found;
-        break;
-      }
-    }
-  }
-
+  const matchElement = findMatchingVariantElement(root, proteinChange);
   if (matchElement) {
     matchElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
@@ -476,7 +438,6 @@ function findAndHighlightProteinChange(proteinChange: string): boolean {
 
     return true;
   }
-
 
   return false;
 }

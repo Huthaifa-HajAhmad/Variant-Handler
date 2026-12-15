@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { highlightRow, EMPTY_SENTINEL } from '../content/highlight';
+import { highlightRow, EMPTY_SENTINEL, findMatchingVariantElement } from '../content/highlight';
 
 describe('highlightRow (Bug 1.8)', () => {
   let row: HTMLTableRowElement;
@@ -102,5 +103,107 @@ describe('highlightRow (Bug 1.8)', () => {
 
     vi.advanceTimersByTime(4000);
     expect(row.style.backgroundColor).toBe('rgb(128, 0, 128)');
+  });
+});
+
+describe('findMatchingVariantElement', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('prioritizes higher-precedence exact protein notation over earlier shorthand matches', () => {
+    document.body.innerHTML = `
+      <table><tbody>
+        <tr><td id="short">V600E</td></tr>
+        <tr><td id="full">p.Val600Glu</td></tr>
+      </tbody></table>
+    `;
+    const matched = findMatchingVariantElement(document.body, 'p.Val600Glu');
+    expect(matched?.id).toBe('full');
+  });
+
+  it('falls back to substring match inside a table cell when no exact match exists', () => {
+    document.body.innerHTML = `
+      <div>Ignored non-table div containing V600E</div>
+      <table><tbody>
+        <tr><td id="cell">BRAF V600E somatic</td></tr>
+      </tbody></table>
+    `;
+    const matched = findMatchingVariantElement(document.body, 'p.Val600Glu');
+    expect(matched?.id).toBe('cell');
+  });
+
+  it('falls back to compact td textContent when notation is split across child spans', () => {
+    document.body.innerHTML = `
+      <table><tbody>
+        <tr><td id="split"><span>p.</span><span>Val600Glu</span></td></tr>
+      </tbody></table>
+    `;
+    const matched = findMatchingVariantElement(document.body, 'p.Val600Glu');
+    expect(matched?.id).toBe('split');
+
+    document.body.innerHTML = `
+      <table><tbody>
+        <tr><td id="split-mid"><span>p.Val</span><span>600Glu</span></td></tr>
+      </tbody></table>
+    `;
+    const matchedMid = findMatchingVariantElement(document.body, 'p.Val600Glu');
+    expect(matchedMid?.id).toBe('split-mid');
+  });
+
+  it('upgrades top-priority nested <a> or <span> matches to the enclosing compact <td> consistently', () => {
+    document.body.innerHTML = `
+      <table><tbody>
+        <tr><td id="cell"><a href="#var">p.Val600Glu</a></td></tr>
+      </tbody></table>
+    `;
+    const matched = findMatchingVariantElement(document.body, 'p.Val600Glu');
+    expect(matched?.id).toBe('cell');
+  });
+
+  it('matches split text inside <th> and <div> containers and lets higher-priority split matches beat earlier shorthand matches', () => {
+    document.body.innerHTML = `
+      <table><thead>
+        <tr><th id="split-th"><span>p.</span><span>Arg408Trp</span></th></tr>
+      </thead><tbody>
+        <tr><td id="short">V600E</td></tr>
+      </tbody></table>
+      <div id="split-div"><span>p.</span><span>Val600Glu</span></div>
+    `;
+    expect(findMatchingVariantElement(document.body, 'p.Arg408Trp')?.id).toBe('split-th');
+    expect(findMatchingVariantElement(document.body, 'p.Val600Glu')?.id).toBe('split-div');
+  });
+
+  it('skips hidden elements, form controls, and SVG style nodes so visible targets win', () => {
+    document.body.innerHTML = `
+      <textarea>p.Val600Glu</textarea>
+      <select><option>p.Val600Glu</option></select>
+      <svg><style>p.Val600Glu</style></svg>
+      <table><tbody>
+        <tr><td id="hidden-attr" hidden>p.Val600Glu</td></tr>
+        <tr><td id="hidden-aria" aria-hidden="true">p.Val600Glu</td></tr>
+        <tr style="display: none"><td id="hidden-display">p.Val600Glu</td></tr>
+        <tr><td style="visibility: hidden" id="hidden-vis">p.Val600Glu</td></tr>
+        <tr><td id="visible">p.Val600Glu</td></tr>
+      </tbody></table>
+    `;
+    const matched = findMatchingVariantElement(document.body, 'p.Val600Glu');
+    expect(matched?.id).toBe('visible');
+  });
+
+  it('scans a 2,000-row table via single-pass TreeWalker without calling querySelectorAll or getElementsByTagName', () => {
+    let rowsHtml = '';
+    for (let i = 0; i < 2000; i++) {
+      rowsHtml += `<tr><td><div><span>chr7:14075${1000 + i} A&gt;G</span></div></td><td><span>c.${100 + i}A&gt;G</span></td><td id="hit-${i}"><div><a href="#">p.Ala${100 + i}Thr</a></div></td><td><span>0.00012</span></td></tr>`;
+    }
+    document.body.innerHTML = `<div id="app"><table><tbody>${rowsHtml}</tbody></table></div>`;
+
+    const qsaSpy = vi.spyOn(document.body, 'querySelectorAll');
+    const getByTagSpy = vi.spyOn(document.body, 'getElementsByTagName');
+
+    expect(findMatchingVariantElement(document.body, 'p.Val600Glu')).toBeNull();
+    expect(findMatchingVariantElement(document.body, 'p.Ala2099Thr')?.id).toBe('hit-1999');
+    expect(qsaSpy).not.toHaveBeenCalled();
+    expect(getByTagSpy).not.toHaveBeenCalled();
   });
 });
