@@ -81,10 +81,19 @@ sidepanel/index.tsx
 
 | Hot Path | Cost | Mitigation |
 |----------|------|-----------|
-| `parseVariant(activeInput)` | O(regexes × input length) | `useMemo([activeInput])` — only recalculates on input change, not on every render |
-| `buildPlatformUrl` × 8 | O(8 × template string ops) | `useMemo([parsed])` — only recalculates when parse result changes |
-| `parsedHistoryItems` (map over history) | O(n × parseVariant cost), n ≤ 20 | `useMemo([history])` — acceptable at small n |
-| `parseVariant` itself | 5 anchored regexes + gene-symbol backfill | Regex arrays are **module-level constants** — compiled once per module load; no static DB scan (canonical DB removed R1) |
+| `parseVariant(activeInput)` | O(regexes × input length) | `useMemo([activeInput])` + 512-entry LRU (`parseVariantCache`) with cloned outputs |
+| `buildPlatformUrl` × 16 | O(16 × template/builder ops) | `useMemo([parsed, genomeBuild, enrichment])` — ~15 µs total recompute |
+| `parsedHistoryItems` (map over history) | O(n × parseVariant cost) | `useMemo([history])` backed by cached `parseVariant` |
+| `parseVariant` itself | 5 anchored regexes + single gene regex | Compiled once at module load; 1,000-char cap + whitespace pre-collapse |
+| `useVariantEnrichment` cold lookup | Multi-provider HTTPS waterfall | `t = 0` concurrent provider DAG, native MyVariant `?assembly=hg38\|hg19` (no blocking Ensembl `/map` hop), single-hop ClinVar `[CHR] AND [CHRPOS]`, progressive per-cell streaming, background `ABORT_VARIANT_ENRICHMENT` cancellation, and thin ALFA IPC projection (`projectEnrichmentPayload`) |
+| Content script `FIND_VARIANT` | Large portal table DOM scan | Single-pass `TreeWalker(NodeFilter.SHOW_TEXT)` in `src/content/highlight.ts` (`findMatchingVariantElement`) with compact `<td>` fallback |
+
+### Live Enrichment Concurrency & Authority Rules (`src/hooks/useVariantEnrichment.ts`)
+
+1. **Zero-block `t = 0` DAG:** Genomic SNVs dispatch UCSC reference validation, MyVariant (`?assembly=hg38|hg19`), Ensembl VEP region, UCSC gnomAD v4.1 (GRCh38 only), and ClinVar Direct concurrently; `rsID` inputs query `/v1/query?q=dbsnp.rsid:...` directly (with `@build`-scoped cache keys) in parallel with ClinVar; transcript/gene inputs run ClinVar Direct in parallel with Step 0 Ensembl VEP HGVS resolution. NCBI ALFA fires idempotently the moment both `rsId` and concrete `altAllele` exist.
+2. **Commutative Authority Merge & Build Validation:** Concurrent completions never clobber higher-authority data regardless of arrival order: `ClinVar Direct > MyVariant` for clinical significance/review (even when live ClinVar is unclassified), and `Ensembl VEP MANE > MyVariant` for canonical transcript/protein impact. ClinVar genomic queries scope with `[CHRPOS38]` / `[CHRPOS37]` and post-validate `variation_loc` assembly/chromosome/start/stop.
+3. **Per-Provider Status & Cache Integrity:** Each provider tracks `pending | ok | skipped | error`. Failed providers render explicit `"Unavailable"` / `"Unavailable — refresh to retry"` notices instead of `"Not found"` (preventing false ACMG PM2 rarity assumptions) and withhold `enrichmentComplete` caching.
+4. **Progressive Streaming & Cancellation:** `LiveEnrichmentDetailsCard` and `InSilicoPredictorsCard` render resolved fields as soon as the first provider arrives while showing accessible per-cell loading pulses. Aborting an in-flight lookup (or 429-retry stragglers) forwards `ABORT_VARIANT_ENRICHMENT` with a collision-free UUID `requestId`; the background worker also enforces a 20 s upstream timeout and aborts remaining fetches when the last sidepanel port disconnects.
 
 ---
 
@@ -330,13 +339,14 @@ All tests live in `src/__tests__/parser.test.ts` and run with Vitest.
 | `getMissingDataReason` | 4 | hgvs_c rejection of genomic input, gnomAD missing alleles, UCSC coord-only acceptance |
 | `buildPlatformUrl` | 8 | gnomAD, UCSC indel range, VariantValidator null for genomic input, encoding |
 
-### Running Tests
+### Running Tests & Benchmarks
 
 ```bash
-npm test              # Single run
+npm test              # Single run (defaults to Node; DOM suites opt into jsdom per-file)
 npm run test:watch    # Watch mode
 npm run test:ui       # Vitest browser UI
 npm run lint          # Type-check (must produce 0 errors)
+npm run bench         # Deterministic runtime & critical-path micro-benchmark
 ```
 
 ---

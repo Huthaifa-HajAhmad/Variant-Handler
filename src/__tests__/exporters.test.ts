@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { exportTSV, exportExcel, exportPPT } from '../utils/exporters';
 import { BatchItem } from '../lib/types';

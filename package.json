@@ -32,6 +32,7 @@
     "test:watch": "vitest",
     "test:ui": "vitest --ui",
     "test:e2e": "playwright test",
+    "bench": "tsx scripts/bench.ts",
     "package": "npm run build && node -e \"const cp=require('child_process'),fs=require('fs'); if(!fs.existsSync('release')) fs.mkdirSync('release'); cp.execSync('tar -a -cf release/variant-handler-v2.1.0.zip -C dist .'); console.log('Packaged release/variant-handler-v2.1.0.zip');\""
   },
   "dependencies": {
