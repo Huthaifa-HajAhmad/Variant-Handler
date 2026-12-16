@@ -119,6 +119,7 @@ export function parseVariant(input: string): ParsedVariant {
   let ref: string | undefined;
   let alt: string | undefined;
   let transcript: string | undefined;
+  let transcriptBackfilled = false;
   let codingChange: string | undefined;
   let proteinChange: string | undefined;
   let copyNumberChange: 'Amplification' | 'Deletion' | undefined;
@@ -223,6 +224,7 @@ export function parseVariant(input: string): ParsedVariant {
           const defaultTx = GENE_TO_DEFAULT_TRANSCRIPT[geneSymbol.toUpperCase()];
           if (defaultTx) {
             transcript = defaultTx;
+            transcriptBackfilled = true;
             diagnostics.push(`Backfilled default transcript ${transcript} for gene ${geneSymbol}`);
           }
         }
@@ -313,6 +315,7 @@ export function parseVariant(input: string): ParsedVariant {
           const defaultTx = GENE_TO_DEFAULT_TRANSCRIPT[geneSymbol.toUpperCase()];
           if (defaultTx) {
             transcript = defaultTx;
+            transcriptBackfilled = true;
             diagnostics.push(`Backfilled default transcript ${transcript} for gene ${geneSymbol}`);
           }
         }
@@ -334,7 +337,10 @@ export function parseVariant(input: string): ParsedVariant {
       if (isCnvGeneSymbol(candidate)) {
         geneSymbol = candidate;
         const defaultTx = GENE_TO_DEFAULT_TRANSCRIPT[candidate];
-        if (defaultTx) transcript = defaultTx;
+        if (defaultTx) {
+          transcript = defaultTx;
+          transcriptBackfilled = true;
+        }
         copyNumberChange = cnvMatch[2].toLowerCase().startsWith('amp') ? 'Amplification' : 'Deletion';
         isValid = true;
         type    = 'cnv';
@@ -357,6 +363,7 @@ export function parseVariant(input: string): ParsedVariant {
   const result: ParsedVariant = {
     raw, isValid, type, chromosome, position, endPosition, ref, alt,
     transcript, codingChange, proteinChange,
+    ...(transcriptBackfilled ? { transcriptBackfilled: true } : {}),
     copyNumberChange,
     genomeBuild: genomeBuild,
     geneSymbol,

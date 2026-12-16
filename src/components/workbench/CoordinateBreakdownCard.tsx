@@ -2,8 +2,31 @@ import React from 'react';
 import { Check, Copy } from 'lucide-react';
 import { ParsedVariant } from '../../lib/parser';
 import HighlightedCoordinate from '../HighlightedCoordinate';
-import { EnrichmentData } from '../../hooks/useVariantEnrichment';
+import { EnrichmentData, TranscriptLabel } from '../../lib/enrichment/types';
 import { truncateSequence, MAX_SEQ_DISPLAY } from '../../utils/variantUtils';
+
+const TRANSCRIPT_BADGE_CLS: Record<TranscriptLabel, { light: string; dark: string }> = {
+  'MANE Select': {
+    light: 'text-teal-700 bg-teal-50 border-teal-200',
+    dark: 'text-teal-300 bg-teal-950/50 border-teal-800/80',
+  },
+  'MANE Plus Clinical': {
+    light: 'text-indigo-700 bg-indigo-50 border-indigo-200',
+    dark: 'text-indigo-300 bg-indigo-950/50 border-indigo-800/80',
+  },
+  Canonical: {
+    light: 'text-sky-700 bg-sky-50 border-sky-200',
+    dark: 'text-sky-300 bg-sky-950/50 border-sky-800/80',
+  },
+  'RefSeq Select': {
+    light: 'text-cyan-700 bg-cyan-50 border-cyan-200',
+    dark: 'text-cyan-300 bg-cyan-950/50 border-cyan-800/80',
+  },
+  Alternative: {
+    light: 'text-slate-600 bg-slate-100 border-slate-200',
+    dark: 'text-slate-400 bg-slate-800/70 border-slate-700',
+  },
+};
 
 interface CoordinateBreakdownCardProps {
   activeInput: string;
@@ -19,6 +42,7 @@ interface CoordinateBreakdownCardProps {
   isGenomicLiveResolved: boolean;
   codingChange?: string;
   transcript?: string;
+  transcriptLabel?: TranscriptLabel;
   isCodingLiveResolved: boolean;
   proteinChange?: string;
   isProteinLiveResolved: boolean;
@@ -42,6 +66,7 @@ export default function CoordinateBreakdownCard({
   isGenomicLiveResolved,
   codingChange,
   transcript,
+  transcriptLabel,
   isCodingLiveResolved,
   proteinChange,
   isProteinLiveResolved,
@@ -157,9 +182,24 @@ export default function CoordinateBreakdownCard({
               {codingChange ? truncateSequence(codingChange) : '—'}
             </span>
             {transcript && (
-              <span className={`text-[10.5px] font-mono break-all block mt-0.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                {transcript}
-              </span>
+              <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                <span className={`text-[10.5px] font-mono break-all ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                  {transcript}
+                </span>
+                {transcriptLabel && (
+                  <span
+                    id="coding-transcript-badge"
+                    title={`Transcript designation: ${transcriptLabel}`}
+                    className={`text-[8.5px] font-sans font-semibold px-1.5 py-0.5 rounded border leading-none whitespace-nowrap ${
+                      isLight
+                        ? TRANSCRIPT_BADGE_CLS[transcriptLabel].light
+                        : TRANSCRIPT_BADGE_CLS[transcriptLabel].dark
+                    }`}
+                  >
+                    {transcriptLabel}
+                  </span>
+                )}
+              </div>
             )}
           </div>
         </div>

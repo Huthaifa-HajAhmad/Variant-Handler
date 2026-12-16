@@ -48,6 +48,11 @@ import {
   InFlightEntry,
 } from '../lib/enrichment/types';
 import {
+  createTranscriptMergeState,
+  mergeTranscriptCandidate,
+  TranscriptCandidate,
+} from '../lib/enrichment/transcriptLadder';
+import {
   memoryCache,
   cacheReady,
   clearEnrichmentCache,
@@ -486,7 +491,15 @@ export function useVariantEnrichment(
           const rawQueryKey = queryKey.replace(/@(GRCh38|GRCh37)$/, '');
           const initialGenomicMatch = rawQueryKey.match(GENOMIC_KEY_REGEX);
           const isRsIdInput = /^rs\d+$/i.test(rawQueryKey);
-          const targetSymbolOrTx = activeParsed.transcript || activeParsed.geneSymbol;
+          const explicitUserTranscript = activeParsed.transcriptBackfilled
+            ? undefined
+            : activeParsed.transcript;
+          const expectedGeneCodingChange =
+            !explicitUserTranscript && activeParsed.codingChange
+              ? activeParsed.codingChange
+              : undefined;
+          const targetSymbolOrTx =
+            explicitUserTranscript || activeParsed.geneSymbol || activeParsed.transcript;
 
           const providerStatus: Record<EnrichmentProvider, ProviderStatus> = {
             genebe: 'pending',
@@ -504,7 +517,7 @@ export function useVariantEnrichment(
             fetchedAt: Date.now(),
             ...(activeParsed.rsId ? { rsId: activeParsed.rsId } : {}),
             ...(activeParsed.codingChange ? { codingChange: activeParsed.codingChange } : {}),
-            ...(activeParsed.transcript ? { transcript: activeParsed.transcript } : {}),
+            ...(explicitUserTranscript ? { transcript: explicitUserTranscript } : {}),
             ...(activeParsed.proteinChange ? { proteinChange: activeParsed.proteinChange } : {}),
             ...(activeParsed.geneSymbol ? { geneSymbol: activeParsed.geneSymbol } : {}),
             ...(initialGenomicMatch ? { hgvsg: rawQueryKey } : {}),
@@ -512,11 +525,13 @@ export function useVariantEnrichment(
           };
 
           let hasAuthoritativeClinVar = false;
-          let transcriptGroupRank = 0; // 0 = none/ProtVar preview, 1 = GeneBe, 2 = VariantValidator
-          const userHasCoding = Boolean(activeParsed.codingChange);
           const userHasProtein = Boolean(activeParsed.proteinChange);
-          const userHasVersionedTx = Boolean(activeParsed.transcript && /\.\d+$/.test(activeParsed.transcript));
-          const userTxBase = activeParsed.transcript ? activeParsed.transcript.split('.')[0].toUpperCase() : '';
+          const transcriptState = createTranscriptMergeState({
+            explicitUserTranscript,
+            userCodingChange: activeParsed.codingChange,
+            userHasProtein,
+            preserveUserGene: Boolean(activeParsed.geneSymbol),
+          });
           let refMismatch: string | undefined;
           let refMismatchProbe: ParsedVariant | undefined;
           let refValidated = false;
@@ -578,66 +593,8 @@ export function useVariantEnrichment(
                 }
               };
 
-              const applyTranscriptGroup = (
-                sourceRank: 1 | 2,
-                tx?: string,
-                c?: string,
-                p?: string,
-              ): boolean => {
-                if (!tx && !c && !p) return false;
-                if (sourceRank < transcriptGroupRank) return false;
-
-                const sameBaseTx =
-                  !userTxBase || (tx ? tx.split('.')[0].toUpperCase() === userTxBase : false);
-
-                if (userTxBase) {
-                  let changed = false;
-                  if (!userHasVersionedTx && tx && sameBaseTx) {
-                    enrichmentData.transcript = tx;
-                    changed = true;
-                  }
-                  if (!userHasCoding && sameBaseTx && c) {
-                    enrichmentData.codingChange = c;
-                    changed = true;
-                  }
-                  if (!userHasProtein && (!tx || sameBaseTx)) {
-                    if (p) {
-                      enrichmentData.proteinChange = p;
-                      delete enrichmentData.proteinNote;
-                      changed = true;
-                    } else if (enrichmentData.proteinNote?.startsWith('UniProt ')) {
-                      delete enrichmentData.proteinChange;
-                      delete enrichmentData.proteinNote;
-                    }
-                  }
-                  if (sameBaseTx) {
-                    transcriptGroupRank = sourceRank;
-                  }
-                  return changed;
-                }
-
-                transcriptGroupRank = sourceRank;
-                let changed = false;
-                if (tx) {
-                  enrichmentData.transcript = tx;
-                  changed = true;
-                }
-                if (!userHasCoding && c) {
-                  enrichmentData.codingChange = c;
-                  changed = true;
-                }
-                if (!userHasProtein) {
-                  if (p) {
-                    enrichmentData.proteinChange = p;
-                    delete enrichmentData.proteinNote;
-                    changed = true;
-                  } else if (enrichmentData.proteinNote?.startsWith('UniProt ')) {
-                    delete enrichmentData.proteinChange;
-                    delete enrichmentData.proteinNote;
-                  }
-                }
-                return changed;
-              };
+              const applyTranscriptGroup = (cand: TranscriptCandidate): boolean =>
+                mergeTranscriptCandidate(enrichmentData, transcriptState, cand);
 
               const liftGrch38ToGrch37Safe = async (
                 chr: string,
@@ -660,10 +617,17 @@ export function useVariantEnrichment(
 
                 if (vv37?.hgvsg) {
                   providerStatus.variantvalidator = 'ok';
-                  if (vv37.geneSymbol && !enrichmentData.geneSymbol) {
+                  if (vv37.geneSymbol && !vv37.transcript && !enrichmentData.geneSymbol) {
                     enrichmentData.geneSymbol = vv37.geneSymbol;
                   }
-                  applyTranscriptGroup(2, vv37.transcript, vv37.codingChange, vv37.proteinChange);
+                  applyTranscriptGroup({
+                    sourceRank: 2,
+                    transcript: vv37.transcript,
+                    codingChange: vv37.codingChange,
+                    proteinChange: vv37.proteinChange,
+                    transcriptLabel: vv37.transcriptLabel,
+                    geneSymbol: vv37.geneSymbol,
+                  });
                   mergeSource('variantvalidator');
                   return { hgvsg: vv37.hgvsg, vvRes: vv37 };
                 }
@@ -751,17 +715,30 @@ export function useVariantEnrichment(
                 }
                 if (dbRes.amScore !== undefined && enrichmentData.amScore === undefined) {
                   enrichmentData.amScore = dbRes.amScore;
+                  if (dbRes.amPred) enrichmentData.amPred = dbRes.amPred;
+                  else delete enrichmentData.amPred;
                   contributed = true;
-                }
-                if (dbRes.amPred && !enrichmentData.amPred) {
+                } else if (
+                  dbRes.amScore === undefined &&
+                  enrichmentData.amScore === undefined &&
+                  dbRes.amPred &&
+                  !enrichmentData.amPred
+                ) {
                   enrichmentData.amPred = dbRes.amPred;
                   contributed = true;
                 }
                 if (dbRes.bayesDelScore !== undefined && enrichmentData.bayesDelScore === undefined) {
                   enrichmentData.bayesDelScore = dbRes.bayesDelScore;
+                  enrichmentData.bayesDelModel = dbRes.bayesDelModel ?? 'noAF';
+                  if (dbRes.bayesDelPred) enrichmentData.bayesDelPred = dbRes.bayesDelPred;
+                  else delete enrichmentData.bayesDelPred;
                   contributed = true;
-                }
-                if (dbRes.bayesDelPred && !enrichmentData.bayesDelPred) {
+                } else if (
+                  dbRes.bayesDelScore === undefined &&
+                  enrichmentData.bayesDelScore === undefined &&
+                  dbRes.bayesDelPred &&
+                  !enrichmentData.bayesDelPred
+                ) {
                   enrichmentData.bayesDelPred = dbRes.bayesDelPred;
                   contributed = true;
                 }
@@ -790,7 +767,7 @@ export function useVariantEnrichment(
               );
 
               const isRefSeqInput = Boolean(
-                activeParsed.transcript && REFSEQ_TRANSCRIPT_PREFIX_REGEX.test(activeParsed.transcript),
+                explicitUserTranscript && REFSEQ_TRANSCRIPT_PREFIX_REGEX.test(explicitUserTranscript),
               );
               const needsStep0Mapping = Boolean(
                 !initialGenomicMatch &&
@@ -1000,8 +977,17 @@ export function useVariantEnrichment(
                     if (vvRes && (vvRes.hgvsg || vvRes.transcript || vvRes.geneSymbol)) {
                       providerStatus.variantvalidator = 'ok';
                       if (vvRes.hgvsg) enrichmentData.hgvsg = vvRes.hgvsg;
-                      if (vvRes.geneSymbol) enrichmentData.geneSymbol = vvRes.geneSymbol;
-                      applyTranscriptGroup(2, vvRes.transcript, vvRes.codingChange, vvRes.proteinChange);
+                      if (vvRes.geneSymbol && !vvRes.transcript && !enrichmentData.geneSymbol) {
+                        enrichmentData.geneSymbol = vvRes.geneSymbol;
+                      }
+                      applyTranscriptGroup({
+                        sourceRank: 2,
+                        transcript: vvRes.transcript,
+                        codingChange: vvRes.codingChange,
+                        proteinChange: vvRes.proteinChange,
+                        transcriptLabel: vvRes.transcriptLabel,
+                        geneSymbol: vvRes.geneSymbol,
+                      });
                       if (vvRes.validationWarning) enrichmentData.validationWarning = vvRes.validationWarning;
                       mergeSource('variantvalidator');
                     } else if (vvErrObj) {
@@ -1119,7 +1105,12 @@ export function useVariantEnrichment(
                     if (gbConv) {
                       if (gbConv.normalizedInput && gbConv.normalizedInput.includes(':')) {
                         const [normTx, normChange] = gbConv.normalizedInput.split(':');
-                        applyTranscriptGroup(1, normTx, normChange, undefined);
+                        applyTranscriptGroup({
+                          sourceRank: 1,
+                          transcript: normTx,
+                          codingChange: normChange,
+                          fromNormalizedConvert: true,
+                        });
                       }
 
                       if (selectedBuild === 'GRCh38') {
@@ -1132,6 +1123,7 @@ export function useVariantEnrichment(
                             gbConv.normalizedInput,
                             'GRCh37',
                             performFetch,
+                            expectedGeneCodingChange,
                           ).catch((e: any) => {
                             if (isAbortError(e) || e?.is429) throw e;
                             vv37Err = e;
@@ -1139,8 +1131,17 @@ export function useVariantEnrichment(
                           });
                           if (vv37?.hgvsg) {
                             providerStatus.variantvalidator = 'ok';
-                            if (vv37.geneSymbol) enrichmentData.geneSymbol = vv37.geneSymbol;
-                            applyTranscriptGroup(2, vv37.transcript, vv37.codingChange, vv37.proteinChange);
+                            if (vv37.geneSymbol && !vv37.transcript && !enrichmentData.geneSymbol) {
+                              enrichmentData.geneSymbol = vv37.geneSymbol;
+                            }
+                            applyTranscriptGroup({
+                              sourceRank: 2,
+                              transcript: vv37.transcript,
+                              codingChange: vv37.codingChange,
+                              proteinChange: vv37.proteinChange,
+                              transcriptLabel: vv37.transcriptLabel,
+                              geneSymbol: vv37.geneSymbol,
+                            });
                             mergeSource('variantvalidator');
                             resolvedHgvsg = vv37.hgvsg;
                           } else {
@@ -1160,6 +1161,39 @@ export function useVariantEnrichment(
                             enrichmentData.validationWarning = lifted.warning;
                           }
                         }
+                      }
+                    } else if (
+                      !gbDetailed.ambiguousCandidates?.length &&
+                      activeParsed.transcriptBackfilled &&
+                      activeParsed.transcript &&
+                      activeParsed.codingChange
+                    ) {
+                      step0VvAttempted = true;
+                      const vvFallback = await resolveVariantValidator(
+                        `${activeParsed.transcript}:${activeParsed.codingChange}`,
+                        selectedBuild,
+                        performFetch,
+                      ).catch((e: any) => {
+                        if (isAbortError(e) || e?.is429) throw e;
+                        return null;
+                      });
+                      if (vvFallback?.hgvsg) {
+                        providerStatus.variantvalidator = 'ok';
+                        if (vvFallback.geneSymbol && !vvFallback.transcript && !enrichmentData.geneSymbol) {
+                          enrichmentData.geneSymbol = vvFallback.geneSymbol;
+                        }
+                        applyTranscriptGroup({
+                          sourceRank: 2,
+                          transcript: vvFallback.transcript,
+                          codingChange: vvFallback.codingChange,
+                          proteinChange: vvFallback.proteinChange,
+                          transcriptLabel: vvFallback.transcriptLabel,
+                          geneSymbol: vvFallback.geneSymbol,
+                        });
+                        mergeSource('variantvalidator');
+                        resolvedHgvsg = vvFallback.hgvsg;
+                      } else {
+                        providerStatus.variantvalidator = 'skipped';
                       }
                     }
 
@@ -1261,6 +1295,8 @@ export function useVariantEnrichment(
                     selectedBuild,
                     performFetch,
                     genebeAuthHeader,
+                    explicitUserTranscript,
+                    expectedGeneCodingChange,
                   );
                   if (isAttemptAborted()) return;
 
@@ -1269,11 +1305,20 @@ export function useVariantEnrichment(
                     enrichmentData.rsId = gbRes.rsId;
                     contributed = true;
                   }
-                  if (gbRes.geneSymbol && !enrichmentData.geneSymbol) {
+                  if (gbRes.geneSymbol && !gbRes.transcript && !enrichmentData.geneSymbol) {
                     enrichmentData.geneSymbol = gbRes.geneSymbol;
                     contributed = true;
                   }
-                  if (applyTranscriptGroup(1, gbRes.transcript, gbRes.codingChange, gbRes.proteinChange)) {
+                  if (
+                    applyTranscriptGroup({
+                      sourceRank: 1,
+                      transcript: gbRes.transcript,
+                      codingChange: gbRes.codingChange,
+                      proteinChange: gbRes.proteinChange,
+                      transcriptLabel: gbRes.transcriptLabel,
+                      geneSymbol: gbRes.geneSymbol,
+                    })
+                  ) {
                     contributed = true;
                   }
                   if (gbRes.gnomadAf !== undefined) {
@@ -1289,19 +1334,37 @@ export function useVariantEnrichment(
                   }
                   if (gbRes.amScore !== undefined) {
                     enrichmentData.amScore = gbRes.amScore;
+                    if (gbRes.amPred) enrichmentData.amPred = gbRes.amPred;
+                    else delete enrichmentData.amPred;
                     contributed = true;
+                  } else if (enrichmentData.amScore === undefined && gbRes.amPred && !enrichmentData.amPred) {
+                    enrichmentData.amPred = gbRes.amPred;
                   }
-                  if (gbRes.amPred) enrichmentData.amPred = gbRes.amPred;
                   if (gbRes.bayesDelScore !== undefined) {
                     enrichmentData.bayesDelScore = gbRes.bayesDelScore;
+                    enrichmentData.bayesDelModel = gbRes.bayesDelModel ?? 'noAF';
+                    if (gbRes.bayesDelPred) enrichmentData.bayesDelPred = gbRes.bayesDelPred;
+                    else delete enrichmentData.bayesDelPred;
                     contributed = true;
+                  } else if (
+                    enrichmentData.bayesDelScore === undefined &&
+                    gbRes.bayesDelPred &&
+                    !enrichmentData.bayesDelPred
+                  ) {
+                    enrichmentData.bayesDelPred = gbRes.bayesDelPred;
                   }
-                  if (gbRes.bayesDelPred) enrichmentData.bayesDelPred = gbRes.bayesDelPred;
                   if (gbRes.spliceAiScore !== undefined) {
                     enrichmentData.spliceAiScore = gbRes.spliceAiScore;
+                    if (gbRes.spliceAiPred) enrichmentData.spliceAiPred = gbRes.spliceAiPred;
+                    else delete enrichmentData.spliceAiPred;
                     contributed = true;
+                  } else if (
+                    enrichmentData.spliceAiScore === undefined &&
+                    gbRes.spliceAiPred &&
+                    !enrichmentData.spliceAiPred
+                  ) {
+                    enrichmentData.spliceAiPred = gbRes.spliceAiPred;
                   }
-                  if (gbRes.spliceAiPred) enrichmentData.spliceAiPred = gbRes.spliceAiPred;
                   if (gbRes.acmgClassification) {
                     enrichmentData.acmgClassification = gbRes.acmgClassification;
                     contributed = true;
@@ -1347,18 +1410,32 @@ export function useVariantEnrichment(
                 }
 
                 const vvQuery =
-                  activeParsed.transcript && activeParsed.codingChange
-                    ? `${activeParsed.transcript}:${activeParsed.codingChange}`
+                  explicitUserTranscript && activeParsed.codingChange
+                    ? `${explicitUserTranscript}:${activeParsed.codingChange}`
                     : `${gm[1]}-${gm[2]}-${gm[4]}-${gm[5]}`;
                 try {
-                  const vvRes = await resolveVariantValidator(vvQuery, selectedBuild, performFetch);
+                  const vvRes = await resolveVariantValidator(
+                    vvQuery,
+                    selectedBuild,
+                    performFetch,
+                    expectedGeneCodingChange,
+                  );
                   if (isAttemptAborted()) return;
                   let contributed = false;
-                  if (vvRes.geneSymbol && !enrichmentData.geneSymbol) {
+                  if (vvRes.geneSymbol && !vvRes.transcript && !enrichmentData.geneSymbol) {
                     enrichmentData.geneSymbol = vvRes.geneSymbol;
                     contributed = true;
                   }
-                  if (applyTranscriptGroup(2, vvRes.transcript, vvRes.codingChange, vvRes.proteinChange)) {
+                  if (
+                    applyTranscriptGroup({
+                      sourceRank: 2,
+                      transcript: vvRes.transcript,
+                      codingChange: vvRes.codingChange,
+                      proteinChange: vvRes.proteinChange,
+                      transcriptLabel: vvRes.transcriptLabel,
+                      geneSymbol: vvRes.geneSymbol,
+                    })
+                  ) {
                     contributed = true;
                   }
                   if (vvRes.hgvsg && !enrichmentData.hgvsg) {
@@ -1414,7 +1491,7 @@ export function useVariantEnrichment(
                   }
                   if (
                     pvRes.proteinChange &&
-                    transcriptGroupRank === 0 &&
+                    transcriptState.transcriptGroupRank === 0 &&
                     !userHasProtein &&
                     !enrichmentData.proteinChange
                   ) {
@@ -1599,6 +1676,7 @@ export function useVariantEnrichment(
                         pos: gm[2],
                         ref: gm[4],
                         alt: gm[5],
+                        preferredTranscript: explicitUserTranscript,
                         build: selectedBuild,
                         config: providerCfg,
                         performFetch,
@@ -1618,8 +1696,8 @@ export function useVariantEnrichment(
 
               // ── Task 8: ClinVar E-utilities Direct (starts at t=0; exact coords beat rsID) ──
               const initialClinvarQuery =
-                activeParsed.transcript && (activeParsed.codingChange || activeParsed.proteinChange)
-                  ? `${activeParsed.transcript}:${activeParsed.codingChange || activeParsed.proteinChange}`
+                explicitUserTranscript && (activeParsed.codingChange || activeParsed.proteinChange)
+                  ? `${explicitUserTranscript}:${activeParsed.codingChange || activeParsed.proteinChange}`
                   : initialGenomicMatch && !needsStructuralUcsc
                   ? rawQueryKey
                   : activeParsed.rsId || '';
@@ -1661,12 +1739,14 @@ export function useVariantEnrichment(
                     if (isAttemptAborted()) return;
 
                     const hgvsForClinVar =
-                      enrichmentData.transcript && enrichmentData.codingChange
+                      (transcriptState.transcriptGroupRank > 0 || Boolean(explicitUserTranscript)) &&
+                      enrichmentData.transcript &&
+                      enrichmentData.codingChange
                         ? `${enrichmentData.transcript}:${enrichmentData.codingChange}`
-                        : activeParsed.transcript && activeParsed.codingChange
-                        ? `${activeParsed.transcript}:${activeParsed.codingChange}`
-                        : activeParsed.transcript && activeParsed.proteinChange
-                        ? `${activeParsed.transcript}:${activeParsed.proteinChange}`
+                        : explicitUserTranscript && activeParsed.codingChange
+                        ? `${explicitUserTranscript}:${activeParsed.codingChange}`
+                        : explicitUserTranscript && activeParsed.proteinChange
+                        ? `${explicitUserTranscript}:${activeParsed.proteinChange}`
                         : '';
                     const cleanHgvsg = (enrichmentData.hgvsg || '').replace(/@(GRCh38|GRCh37)$/, '');
                     const secondaryQuery =
@@ -1712,7 +1792,7 @@ export function useVariantEnrichment(
                   if (clinvarDirect.rcvAccession) enrichmentData.rcvAccession = clinvarDirect.rcvAccession;
                   if (clinvarDirect.clinvarVariationId) enrichmentData.clinvarVariationId = clinvarDirect.clinvarVariationId;
                   if (clinvarDirect.vcvAccession) enrichmentData.vcvAccession = clinvarDirect.vcvAccession;
-                  if (transcriptGroupRank === 0 && !enrichmentData.ambiguousCandidates?.length) {
+                  if (transcriptState.transcriptGroupRank === 0 && !enrichmentData.ambiguousCandidates?.length) {
                     if (clinvarDirect.codingChange && !enrichmentData.codingChange) {
                       enrichmentData.codingChange = clinvarDirect.codingChange;
                     }
@@ -1727,10 +1807,10 @@ export function useVariantEnrichment(
                     !enrichmentData.ambiguousCandidates?.length &&
                     (!enrichmentData.hgvsg || !enrichmentData.hgvsg.includes('>')) &&
                     clinvarDirect.codingChange &&
-                    (activeParsed.transcript || enrichmentData.transcript)
+                    (explicitUserTranscript || enrichmentData.transcript)
                   ) {
                     try {
-                      const tx = activeParsed.transcript || enrichmentData.transcript;
+                      const tx = explicitUserTranscript || enrichmentData.transcript;
                       const secondRes = await resolveVariantValidator(
                         `${tx!}:${clinvarDirect.codingChange}`,
                         selectedBuild,
@@ -1798,10 +1878,20 @@ export function useVariantEnrichment(
               };
 
               let secondaryCacheKey: string | undefined;
-              // Cache when core providers succeeded without pending/ambiguous state even if optional providers errored
+              // Cache when core providers succeeded without pending/ambiguous state even if optional providers errored.
+              // Only mirror to the genomic cache key for pure non-transcript/gene inputs (e.g. rsID or structural genomic).
+              const isPureNonTranscriptLookup =
+                !explicitUserTranscript &&
+                !activeParsed.codingChange &&
+                !activeParsed.proteinChange &&
+                !activeParsed.geneSymbol;
               if (!hasBlockingCacheStatus(finalSnapshot)) {
                 memoryCache.set(queryKey, finalSnapshot);
-                if (finalCtx.activeQueryKey !== rawQueryKey && finalCtx.activeQueryKey.includes(':g.')) {
+                if (
+                  isPureNonTranscriptLookup &&
+                  finalCtx.activeQueryKey !== rawQueryKey &&
+                  finalCtx.activeQueryKey.includes(':g.')
+                ) {
                   const candidateSecondary = `${finalCtx.activeQueryKey}@${selectedBuild}`;
                   if (candidateSecondary !== queryKey) {
                     secondaryCacheKey = candidateSecondary;

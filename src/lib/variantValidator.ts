@@ -7,7 +7,7 @@
  */
 
 import { GenomeBuild } from './parser';
-import { PerformFetch } from './enrichment/types';
+import { PerformFetch, TranscriptLabel } from './enrichment/types';
 
 export interface VariantValidatorResult {
   hgvsg?: string;
@@ -17,6 +17,7 @@ export interface VariantValidatorResult {
   alt?: string;
   geneSymbol?: string;
   transcript?: string;
+  transcriptLabel?: TranscriptLabel;
   codingChange?: string;
   proteinChange?: string;
   validationWarning?: string;
@@ -37,18 +38,65 @@ function buildCanonicalHgvsG(chrom: string, pos: number, ref: string, alt: strin
   return `chr${cleanChr}:g.${pos}${ref}>${alt}`;
 }
 
+/** Classifies VariantValidator `annotations` flags along the MANE/Canonical transcript ladder. */
+function classifyVvAnnotations(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ann: any,
+): { tierScore: number; transcriptLabel?: TranscriptLabel } {
+  if (ann && typeof ann === 'object') {
+    if (ann.mane_select === true) {
+      return { tierScore: 6000, transcriptLabel: 'MANE Select' };
+    }
+    if (ann.mane_plus_clinical === true) {
+      return { tierScore: 5000, transcriptLabel: 'MANE Plus Clinical' };
+    }
+    if (!('mane_select' in ann) && !('mane_plus_clinical' in ann)) {
+      if (ann.db_xref?.select === 'MANE') {
+        return { tierScore: 6000, transcriptLabel: 'MANE Select' };
+      }
+      if (ann.db_xref?.select === 'MANE_Plus_Clinical') {
+        return { tierScore: 5000, transcriptLabel: 'MANE Plus Clinical' };
+      }
+    }
+    if (ann.ensembl_select === true) {
+      return { tierScore: 4000, transcriptLabel: 'Canonical' };
+    }
+    if (ann.refseq_select === true) {
+      return { tierScore: 4000, transcriptLabel: 'RefSeq Select' };
+    }
+    if (
+      'mane_select' in ann ||
+      'mane_plus_clinical' in ann ||
+      'refseq_select' in ann ||
+      'ensembl_select' in ann
+    ) {
+      return { tierScore: 1000, transcriptLabel: 'Alternative' };
+    }
+  }
+  return { tierScore: 1000 };
+}
+
 /**
- * Parses a VariantValidator `/variantvalidator/{build}/{desc}/mane_select` payload.
+ * Parses a VariantValidator `/variantvalidator/{build}/{desc}/mane` payload,
+ * ranking transcripts by preferred input match, MANE Select > MANE Plus Clinical > Canonical, and RefSeq priority.
  */
 export function parseVariantValidatorResponse(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: any,
   build: GenomeBuild = 'GRCh38',
+  preferredTranscript?: string,
+  expectedCodingChange?: string,
 ): VariantValidatorResult {
   if (!data || typeof data !== 'object' || data.notfound === true) return {};
 
   const primaryKey = build === 'GRCh37' ? 'grch37' : 'grch38';
   const fallbackKey = build === 'GRCh37' ? 'hg19' : 'hg38';
+  const prefClean = preferredTranscript?.trim();
+  const prefExact = prefClean && /\.\d+$/.test(prefClean) ? prefClean.toUpperCase() : '';
+  const prefBase = prefClean ? prefClean.split('.')[0].toUpperCase() : '';
+  const targetCoding = !prefBase && expectedCodingChange?.trim() ? expectedCodingChange.trim().toUpperCase() : '';
+
+  const candidates: Array<{ result: VariantValidatorResult; score: number }> = [];
 
   for (const [k, val] of Object.entries(data)) {
     if (k === 'flag' || k === 'metadata' || !val || typeof val !== 'object') continue;
@@ -99,13 +147,41 @@ export function parseVariantValidatorResponse(
       }
     }
 
+    const { tierScore, transcriptLabel } = classifyVvAnnotations(rec.annotations);
+    if (transcriptLabel && (result.transcript || result.hgvsg || result.codingChange)) {
+      result.transcriptLabel = transcriptLabel;
+    }
+
     if (warnings.length > 0 && !result.hgvsg) {
       result.validationWarning = warnings[0];
     }
 
     if (result.hgvsg || result.geneSymbol || result.codingChange || result.validationWarning) {
-      return result;
+      let score = tierScore;
+      const tx = result.transcript ?? '';
+      const txUpper = tx.trim().toUpperCase();
+      const txBase = txUpper.split('.')[0];
+      if (prefExact) {
+        if (txUpper === prefExact) score += 10500;
+      } else if (prefBase && txBase === prefBase) {
+        score += 10000;
+      } else if (targetCoding && result.codingChange?.trim().toUpperCase() === targetCoding) {
+        score += 8000;
+      }
+      if (result.hgvsg || result.geneSymbol || result.codingChange) score += 1000;
+      if (result.hgvsg) score += 500;
+      if (/^NM_/i.test(tx)) score += 300;
+      else if (/^ENST/i.test(tx)) score += 180;
+      else if (/^NR_/i.test(tx)) score += 150;
+      if (result.proteinChange) score += 60;
+      if (result.codingChange && /^c\./i.test(result.codingChange)) score += 20;
+      candidates.push({ result, score });
     }
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0].result;
   }
 
   // Fallback surface top-level validation_warning_* buckets when present
@@ -130,8 +206,9 @@ export async function resolveVariantValidator(
   variantDesc: string,
   build: GenomeBuild,
   performFetch: PerformFetch,
+  expectedCodingChange?: string,
 ): Promise<VariantValidatorResult> {
-  return resolveVariantValidatorDual(variantDesc, build, build, performFetch);
+  return resolveVariantValidatorDual(variantDesc, build, build, performFetch, expectedCodingChange);
 }
 
 /**
@@ -143,11 +220,18 @@ export async function resolveVariantValidatorDual(
   requestBuild: GenomeBuild,
   targetBuild: GenomeBuild,
   performFetch: PerformFetch,
+  expectedCodingChange?: string,
 ): Promise<VariantValidatorResult> {
   const clean = variantDesc.trim();
   if (!clean) return {};
 
-  const url = `${VV_BASE}/${requestBuild}/${encodeURIComponent(clean)}/mane_select?content-type=application%2Fjson`;
+  const colonIdx = clean.indexOf(':');
+  const preferredTranscript =
+    colonIdx > 0 && /^(NM_|NR_|NP_|XM_|XR_|ENST)/i.test(clean)
+      ? clean.slice(0, colonIdx).trim()
+      : undefined;
+
+  const url = `${VV_BASE}/${requestBuild}/${encodeURIComponent(clean)}/mane?content-type=application%2Fjson`;
   const data = await performFetch(url);
-  return parseVariantValidatorResponse(data, targetBuild);
+  return parseVariantValidatorResponse(data, targetBuild, preferredTranscript, expectedCodingChange);
 }

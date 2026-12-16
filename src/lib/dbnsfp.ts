@@ -25,6 +25,7 @@ export interface DbnsfpQueryParams {
   alt?: string;
   rsId?: string;
   geneProteinQuery?: string;
+  preferredTranscript?: string;
   build: GenomeBuild;
   config: UserProviderConfig;
   performFetch: PerformFetch;
@@ -53,7 +54,23 @@ function splitSemicolonParts(val: unknown): string[] {
   return typeof val === 'string' && val.includes(';') ? val.split(';') : [];
 }
 
-function getTranscriptSelection(row: any): { index: number; count: number } {
+function isManeSelectToken(tok: string): boolean {
+  const clean = tok.trim();
+  return clean === 'Select' || clean === 'MANE_Select';
+}
+
+function isManePlusToken(tok: string): boolean {
+  const clean = tok.trim();
+  return clean === 'Plus_Clinical' || clean === 'MANE_Plus_Clinical' || clean === 'Plus Clinical';
+}
+
+function getEnstBasePrefix(preferredTranscript?: string): string | undefined {
+  const clean = preferredTranscript?.trim().toUpperCase();
+  if (!clean || !/^ENST\d+/.test(clean)) return undefined;
+  return clean.split('.')[0];
+}
+
+function getTranscriptSelection(row: any, preferredTranscript?: string): { index: number; count: number } {
   if (!row || typeof row !== 'object') return { index: 0, count: 1 };
   const maneParts = splitSemicolonParts(row.MANE);
   const canonParts = splitSemicolonParts(row.Ensembl_canonical);
@@ -61,9 +78,17 @@ function getTranscriptSelection(row: any): { index: number; count: number } {
   const count = Math.max(maneParts.length, canonParts.length, txParts.length, 1);
   if (count <= 1) return { index: 0, count: 1 };
 
+  const prefEnst = getEnstBasePrefix(preferredTranscript);
+  if (prefEnst && txParts.length > 0) {
+    const prefIdx = txParts.findIndex((p) => p.trim().split('.')[0].toUpperCase() === prefEnst);
+    if (prefIdx >= 0) return { index: prefIdx, count };
+  }
+
   if (maneParts.length > 0) {
-    const maneIdx = maneParts.findIndex((p) => p.trim() === 'Select');
+    const maneIdx = maneParts.findIndex((p) => isManeSelectToken(p));
     if (maneIdx >= 0) return { index: maneIdx, count };
+    const manePlusIdx = maneParts.findIndex((p) => isManePlusToken(p));
+    if (manePlusIdx >= 0) return { index: manePlusIdx, count };
   }
   if (canonParts.length > 0) {
     const canonIdx = canonParts.findIndex((p) => p.trim() === 'YES');
@@ -118,9 +143,13 @@ function parseStrictNonNegativeInt(val: unknown): number | undefined {
   return Number.isSafeInteger(num) ? num : undefined;
 }
 
-function hasTranscriptFlag(val: unknown, flag: string): boolean {
+function hasTranscriptFlag(
+  val: unknown,
+  flagOrMatcher: string | ((tok: string) => boolean),
+): boolean {
   if (typeof val !== 'string') return false;
-  return val.split(/[;,|]/).some((p) => p.trim() === flag);
+  const pred = typeof flagOrMatcher === 'function' ? flagOrMatcher : (tok: string) => tok === flagOrMatcher;
+  return val.split(/[;,|]/).some((p) => pred(p.trim()));
 }
 
 function filterRowsByAllele(rows: any[], expectedRef?: string, expectedAlt?: string): any[] {
@@ -145,13 +174,22 @@ function pickBestRow(
   expectedRef?: string,
   expectedAlt?: string,
   preferCanonical = false,
+  preferredTranscript?: string,
 ): any {
   const filtered = filterRowsByAllele(rows, expectedRef, expectedAlt);
   if (filtered.length === 0) return undefined;
 
   if (preferCanonical) {
+    const prefEnst = getEnstBasePrefix(preferredTranscript);
+    const preferred = prefEnst
+      ? filtered.find((r) =>
+          hasTranscriptFlag(r?.Ensembl_transcriptid, (tok) => tok.split('.')[0].toUpperCase() === prefEnst),
+        )
+      : undefined;
     const canonical =
-      filtered.find((r) => hasTranscriptFlag(r?.MANE, 'Select')) ||
+      preferred ||
+      filtered.find((r) => hasTranscriptFlag(r?.MANE, isManeSelectToken)) ||
+      filtered.find((r) => hasTranscriptFlag(r?.MANE, isManePlusToken)) ||
       filtered.find((r) => hasTranscriptFlag(r?.Ensembl_canonical, 'YES'));
     if (canonical) return canonical;
   }
@@ -184,7 +222,7 @@ function extractRowHgvsg(row: any, build?: GenomeBuild): string | undefined {
 export function parseDbnsfpResponse(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: any,
-  opts?: { expectedRef?: string; expectedAlt?: string; build?: GenomeBuild },
+  opts?: { expectedRef?: string; expectedAlt?: string; build?: GenomeBuild; preferredTranscript?: string },
 ): DbnsfpResolveResult {
   if (!data || typeof data !== 'object' || data.notfound === true || !data.tabs) {
     return {};
@@ -220,15 +258,27 @@ export function parseDbnsfpResponse(
     }
   }
 
-  const basic = pickBestRow(tabs.basic_annotation?.rows, opts?.expectedRef, opts?.expectedAlt, true);
-  const fp = pickBestRow(tabs.function_prediction?.rows, opts?.expectedRef, opts?.expectedAlt, true);
+  const basic = pickBestRow(
+    tabs.basic_annotation?.rows,
+    opts?.expectedRef,
+    opts?.expectedAlt,
+    true,
+    opts?.preferredTranscript,
+  );
+  const fp = pickBestRow(
+    tabs.function_prediction?.rows,
+    opts?.expectedRef,
+    opts?.expectedAlt,
+    true,
+    opts?.preferredTranscript,
+  );
   const af = pickBestRow(tabs.allele_frequency?.rows, opts?.expectedRef, opts?.expectedAlt, false);
   const cv = pickBestRow(tabs.clinvar?.rows, opts?.expectedRef, opts?.expectedAlt, false);
 
   if (!basic && !fp && !af && !cv) return {};
 
-  const basicSel = getTranscriptSelection(basic);
-  const fpSel = getTranscriptSelection(fp);
+  const basicSel = getTranscriptSelection(basic, opts?.preferredTranscript);
+  const fpSel = getTranscriptSelection(fp, opts?.preferredTranscript);
 
   const rsRaw = parseFirstDelimitedToken(basic?.rs_dbSNP);
   const rsId = rsRaw && /^rs\d+$/i.test(rsRaw) ? rsRaw.toLowerCase() : undefined;
@@ -248,6 +298,8 @@ export function parseDbnsfpResponse(
   const bayesAddAfPred = bayesNoAfScore === undefined ? pickAlignedToken(fp?.BayesDel_addAF_pred, fpSel) : undefined;
   const bayesDelScore = bayesNoAfScore ?? bayesAddAfScore;
   const bayesDelPred = bayesNoAfScore !== undefined ? bayesNoAfPred : bayesAddAfPred;
+  const bayesDelModel: 'noAF' | 'addAF' | undefined =
+    bayesDelScore !== undefined ? (bayesNoAfScore !== undefined ? 'noAF' : 'addAF') : undefined;
 
   let allOfUsAf: number | undefined;
   let allOfUsAc: number | undefined;
@@ -274,7 +326,7 @@ export function parseDbnsfpResponse(
     ...(revelScore !== undefined ? { revelScore } : {}),
     ...(amScore !== undefined ? { amScore } : {}),
     ...(amPred ? { amPred } : {}),
-    ...(bayesDelScore !== undefined ? { bayesDelScore } : {}),
+    ...(bayesDelScore !== undefined ? { bayesDelScore, bayesDelModel } : {}),
     ...(bayesDelPred ? { bayesDelPred } : {}),
     ...(allOfUsAf !== undefined ? { allOfUsAf } : {}),
     ...(allOfUsAc !== undefined ? { allOfUsAc } : {}),
@@ -294,6 +346,7 @@ export async function resolveDbnsfp({
   alt,
   rsId,
   geneProteinQuery,
+  preferredTranscript,
   build,
   config,
   performFetch,
@@ -341,6 +394,7 @@ export async function resolveDbnsfp({
       expectedRef: cleanRef,
       expectedAlt: cleanAlt,
       build,
+      preferredTranscript,
     });
   }
 
@@ -364,5 +418,6 @@ export async function resolveDbnsfp({
     expectedRef: cleanRef,
     expectedAlt: cleanAlt,
     build,
+    preferredTranscript,
   });
 }

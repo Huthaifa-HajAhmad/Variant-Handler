@@ -44,6 +44,7 @@ export const TRANSCRIPT_TO_GENE: Record<string, string> = {
   NM_000364: 'TNNT2',
   NM_000218: 'KCNQ1',
   NM_000238: 'KCNH2',
+  NM_000335: 'SCN5A',
   NM_198056: 'SCN5A',
   NM_000527: 'LDLR',
   NM_000384: 'APOB',

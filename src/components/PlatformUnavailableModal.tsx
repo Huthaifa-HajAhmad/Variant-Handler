@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { X, ArrowRight, Sparkles, RefreshCw, ExternalLink, AlertCircle, CheckCircle2, XCircle } from 'lucide-react';
 import { ColorTheme } from '../lib/themes';
 import { GenomeBuild } from '../lib/parser';
@@ -24,17 +24,32 @@ export default function PlatformUnavailableModal({
   onToggleLiveEnrichment,
 }: PlatformUnavailableModalProps) {
   const isLight = activeTheme.isLight;
+  const isOpen = Boolean(info);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
 
-  useEffect(() => {
-    if (!info) return;
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [info, onClose]);
+
+    document.addEventListener('keydown', handleKeyDown, true);
+    overlayRef.current?.focus({ preventScroll: true });
+
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isOpen]);
 
   if (!info) return null;
 
@@ -55,16 +70,18 @@ export default function PlatformUnavailableModal({
 
   return (
     <div
+      ref={overlayRef}
       id="platform-unavailable-modal-overlay"
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-platform-title"
+      tabIndex={-1}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
-      className={`fixed inset-0 z-50 flex items-center justify-center p-3 animate-fade-in ${
+      className={`fixed inset-0 z-50 flex items-center justify-center p-3 outline-none animate-fade-in ${
         isLight ? 'bg-slate-900/40' : 'bg-slate-950/70'
       } backdrop-blur-sm`}
     >

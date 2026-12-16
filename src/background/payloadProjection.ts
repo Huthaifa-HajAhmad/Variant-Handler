@@ -65,6 +65,11 @@ function pickFields(row: Record<string, unknown>, keys: readonly string[]): Reco
   return out;
 }
 
+/** Returns true when a transcript annotation flag is boolean true or a non-empty string. */
+function hasTranscriptFlagValue(val: unknown): boolean {
+  return val === true || (typeof val === 'string' && val.trim().length > 0);
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function projectEnrichmentPayload(hostname: string, pathname: string, data: any): any {
   if (!data || typeof data !== 'object') return data;
@@ -137,12 +142,18 @@ export function projectEnrichmentPayload(hostname: string, pathname: string, dat
           ? [...v.consequences]
               .sort((a: any, b: any) => {
                 const rank = (c: any) =>
-                  (c?.mane_select === 'MANE_Select' || c?.mane_select === true ? 4 : 0) +
-                  (c?.canonical === true ? 2 : 0) +
-                  (typeof c?.transcript === 'string' && c.transcript.startsWith('NM_') ? 1 : 0);
+                  (hasTranscriptFlagValue(c?.mane_select) ? 64 : 0) +
+                  (hasTranscriptFlagValue(c?.mane_plus) || hasTranscriptFlagValue(c?.mane_plus_clinical)
+                    ? 32
+                    : 0) +
+                  (c?.canonical === true ? 16 : 0) +
+                  (typeof c?.transcript === 'string' && c.transcript.startsWith('NM_') ? 8 : 0) +
+                  (typeof c?.transcript === 'string' && c.transcript.startsWith('ENST') ? 4 : 0) +
+                  (typeof c?.transcript === 'string' && c.transcript.startsWith('NR_') ? 2 : 0) +
+                  (c?.protein_coding === true || c?.biotype === 'protein_coding' ? 1 : 0);
                 return rank(b) - rank(a);
               })
-              .slice(0, 20)
+              .slice(0, 250)
               .map((c: any) => ({
                 gene_symbol: c.gene_symbol,
                 transcript: c.transcript,
@@ -150,6 +161,8 @@ export function projectEnrichmentPayload(hostname: string, pathname: string, dat
                 hgvs_c: c.hgvs_c,
                 hgvs_p: c.hgvs_p,
                 mane_select: c.mane_select,
+                mane_plus: c.mane_plus,
+                mane_plus_clinical: c.mane_plus_clinical,
                 canonical: c.canonical,
                 protein_coding: c.protein_coding,
                 biotype: c.biotype,

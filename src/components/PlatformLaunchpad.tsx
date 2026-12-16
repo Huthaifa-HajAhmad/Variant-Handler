@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { AlertTriangle, Play, Info } from 'lucide-react';
 import { PlatformAdapter, ParsedVariant, GenomeBuild } from '../lib/parser';
 import { ColorTheme } from '../lib/themes';
@@ -35,6 +35,7 @@ export default function PlatformLaunchpad({
 }: PlatformLaunchpadProps) {
   const isLight = activeTheme.isLight;
   const [inspectingPlatformInfo, setInspectingPlatformInfo] = useState<PlatformUnavailableActionInfo | null>(null);
+  const handleCloseModal = useCallback(() => setInspectingPlatformInfo(null), []);
 
   // R5: warn when the parsed position exceeds the selected build's chromosome
   // maximum (a likely build mismatch — e.g. GRCh38 coords with GRCh37 selected).
@@ -232,7 +233,7 @@ export default function PlatformLaunchpad({
       {/* Interactive Unavailable Action Dialog */}
       <PlatformUnavailableModal
         info={inspectingPlatformInfo}
-        onClose={() => setInspectingPlatformInfo(null)}
+        onClose={handleCloseModal}
         activeTheme={activeTheme}
         onNavigateToWorkbench={onNavigateToWorkbench}
         onOpenSettings={onOpenSettings}

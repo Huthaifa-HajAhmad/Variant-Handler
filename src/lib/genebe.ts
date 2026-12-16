@@ -10,7 +10,7 @@
  */
 
 import { GenomeBuild } from './parser';
-import { EnrichmentData, PerformFetch } from './enrichment/types';
+import { EnrichmentData, PerformFetch, TranscriptLabel } from './enrichment/types';
 import { buildBasicAuthHeader } from './enrichment/providerConfig';
 
 const GENEBE_BASE = 'https://api.genebe.net/cloud/api-public';
@@ -198,32 +198,104 @@ function finiteNumber(val: unknown): number | undefined {
   return undefined;
 }
 
-function selectBestConsequence(v: any): {
+function hasConsequenceFlag(val: unknown): boolean {
+  return val === true || (typeof val === 'string' && val.trim().length > 0);
+}
+
+/** Classifies a GeneBe consequence into its primary transcript ladder tier and display label. */
+function classifyConsequenceTier(c: any): { tierScore: number; label?: TranscriptLabel } {
+  if (hasConsequenceFlag(c?.mane_select)) {
+    return { tierScore: 6000, label: 'MANE Select' };
+  }
+  if (hasConsequenceFlag(c?.mane_plus) || hasConsequenceFlag(c?.mane_plus_clinical)) {
+    return { tierScore: 5000, label: 'MANE Plus Clinical' };
+  }
+  if (c?.canonical === true) {
+    return { tierScore: 4000, label: 'Canonical' };
+  }
+  const hasExplicitFlags =
+    c &&
+    typeof c === 'object' &&
+    ('mane_select' in c || 'mane_plus' in c || 'mane_plus_clinical' in c || 'canonical' in c);
+  return {
+    tierScore: 1000,
+    ...(hasExplicitFlags ? { label: 'Alternative' as const } : {}),
+  };
+}
+
+/** Scores a GeneBe consequence using MANE/Canonical tiers before RefSeq NM_ tie-breakers. */
+function scoreConsequence(c: any): number {
+  const { tierScore } = classifyConsequenceTier(c);
+  const tx = typeof c?.transcript === 'string' ? c.transcript : typeof c?.feature === 'string' ? c.feature : '';
+  let s = tierScore;
+  if (/^NM_/i.test(tx)) s += 300;
+  else if (/^ENST/i.test(tx)) s += 180;
+  else if (/^NR_/i.test(tx)) s += 150;
+  else if (/^X[MR]_/i.test(tx)) s += 50;
+  if (c?.hgvs_p) s += 60;
+  if (c?.protein_coding === true || c?.biotype === 'protein_coding') s += 40;
+  if (typeof c?.hgvs_c === 'string' && /^c\./i.test(c.hgvs_c)) s += 20;
+  return s;
+}
+
+function selectBestConsequence(
+  v: any,
+  preferredTranscript?: string,
+  expectedCodingChange?: string,
+): {
   geneSymbol?: string;
   transcript?: string;
+  transcriptLabel?: TranscriptLabel;
   codingChange?: string;
   proteinChange?: string;
 } {
   const consequences: any[] = Array.isArray(v?.consequences) ? v.consequences : [];
   if (consequences.length > 0) {
-    const score = (c: any): number => {
-      let s = 0;
-      if (c?.mane_select === 'MANE_Select' || c?.mane_select === true) s += 1000;
-      if (c?.canonical === true) s += 200;
-      const tx = typeof c?.transcript === 'string' ? c.transcript : '';
-      if (tx.startsWith('NM_')) s += 100;
-      if (c?.hgvs_p) s += 50;
-      if (c?.protein_coding === true || c?.biotype === 'protein_coding') s += 30;
-      return s;
-    };
-    const best = [...consequences].sort((a, b) => score(b) - score(a))[0];
+    const prefClean = preferredTranscript?.trim();
+    const prefUpper = prefClean ? prefClean.toUpperCase() : '';
+    const prefHasVersion = Boolean(prefClean && /\.\d+$/.test(prefClean));
+    const prefBase = prefUpper ? prefUpper.split('.')[0] : '';
+    let pool = consequences;
+    if (prefBase) {
+      const exactMatches = prefHasVersion
+        ? consequences.filter((c) => {
+            const raw =
+              typeof c?.transcript === 'string' ? c.transcript : typeof c?.feature === 'string' ? c.feature : '';
+            return raw.trim().toUpperCase() === prefUpper;
+          })
+        : [];
+      if (exactMatches.length > 0) {
+        pool = exactMatches;
+      } else if (!prefHasVersion) {
+        const baseMatches = consequences.filter((c) => {
+          const raw =
+            typeof c?.transcript === 'string' ? c.transcript : typeof c?.feature === 'string' ? c.feature : '';
+          return raw.trim().split('.')[0].toUpperCase() === prefBase;
+        });
+        if (baseMatches.length > 0) {
+          pool = baseMatches;
+        }
+      }
+    } else if (expectedCodingChange?.trim()) {
+      const targetC = expectedCodingChange.trim().toUpperCase();
+      const codingMatches = consequences.filter(
+        (c) => typeof c?.hgvs_c === 'string' && c.hgvs_c.trim().toUpperCase() === targetC,
+      );
+      if (codingMatches.length > 0) {
+        pool = codingMatches;
+      }
+    }
+
+    const best = [...pool].sort((a, b) => scoreConsequence(b) - scoreConsequence(a))[0];
     if (best) {
       const rawTx = typeof best.transcript === 'string' ? best.transcript : typeof best.feature === 'string' ? best.feature : undefined;
       const rawC = typeof best.hgvs_c === 'string' && /^[cn]\./i.test(best.hgvs_c) ? best.hgvs_c : undefined;
       const rawP = typeof best.hgvs_p === 'string' && best.hgvs_p.startsWith('p.') ? best.hgvs_p : undefined;
+      const { label: transcriptLabel } = classifyConsequenceTier(best);
       return {
         ...(typeof best.gene_symbol === 'string' && best.gene_symbol ? { geneSymbol: best.gene_symbol } : {}),
         ...(rawTx ? { transcript: rawTx } : {}),
+        ...(transcriptLabel ? { transcriptLabel } : {}),
         ...(rawC ? { codingChange: rawC } : {}),
         ...(rawP ? { proteinChange: rawP } : {}),
       };
@@ -247,13 +319,15 @@ export function parseGeneBeVariant(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: any,
   _build: GenomeBuild = 'GRCh38',
+  preferredTranscript?: string,
+  expectedCodingChange?: string,
 ): Partial<EnrichmentData> {
   const v = Array.isArray(data?.variants) ? data.variants[0] : data;
   if (!v || typeof v !== 'object' || v.notfound === true || (!v.chr && !v.gene_symbol && !v.consequences)) {
     return {};
   }
 
-  const cons = selectBestConsequence(v);
+  const cons = selectBestConsequence(v, preferredTranscript, expectedCodingChange);
   const geneSymbol =
     cons.geneSymbol ||
     (typeof v.gene_symbol === 'string' && v.gene_symbol ? v.gene_symbol : undefined);
@@ -335,6 +409,7 @@ export function parseGeneBeVariant(
     ...(rsId ? { rsId } : {}),
     ...(geneSymbol ? { geneSymbol } : {}),
     ...(transcript ? { transcript } : {}),
+    ...(cons.transcriptLabel ? { transcriptLabel: cons.transcriptLabel } : {}),
     ...(cons.codingChange ? { codingChange: cons.codingChange } : {}),
     ...(cons.proteinChange ? { proteinChange: cons.proteinChange } : {}),
     ...(gnomadAf !== undefined ? { gnomadAf } : {}),
@@ -344,7 +419,7 @@ export function parseGeneBeVariant(
     ...(revelScore !== undefined ? { revelScore } : {}),
     ...(amScore !== undefined ? { amScore } : {}),
     ...(amPred ? { amPred } : {}),
-    ...(bayesDelScore !== undefined ? { bayesDelScore } : {}),
+    ...(bayesDelScore !== undefined ? { bayesDelScore, bayesDelModel: 'noAF' as const } : {}),
     ...(bayesDelPred ? { bayesDelPred } : {}),
     ...(spliceAiScore !== undefined ? { spliceAiScore } : {}),
     ...(spliceAiPred ? { spliceAiPred } : {}),
@@ -366,13 +441,15 @@ export async function resolveGeneBeVariant(
   build: GenomeBuild,
   performFetch: PerformFetch,
   authHeader?: string,
+  preferredTranscript?: string,
+  expectedCodingChange?: string,
 ): Promise<Partial<EnrichmentData>> {
   const cleanChr = chrom.trim().replace(/^chr/i, '').toUpperCase();
   const normChr = cleanChr === 'M' ? 'MT' : cleanChr;
   const genome = build === 'GRCh37' ? 'hg19' : 'hg38';
   const url = `${GENEBE_BASE}/v1/variant?chr=${encodeURIComponent(normChr)}&pos=${encodeURIComponent(String(pos))}&ref=${encodeURIComponent(ref.toUpperCase())}&alt=${encodeURIComponent(alt.toUpperCase())}&genome=${genome}`;
   const data = await performFetch(url, { headers: buildHeaders(authHeader) });
-  return parseGeneBeVariant(data, build);
+  return parseGeneBeVariant(data, build, preferredTranscript, expectedCodingChange);
 }
 
 /**

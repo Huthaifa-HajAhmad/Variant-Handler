@@ -16,6 +16,8 @@ export interface ParsedVariant {
   ref?: string;
   alt?: string;
   transcript?: string;
+  /** True when transcript was auto-populated from GENE_TO_DEFAULT_TRANSCRIPT rather than present in input. */
+  transcriptBackfilled?: boolean;
   codingChange?: string;
   proteinChange?: string;
   /** Copy-number keyword resolved from the `GENE amplification/deletion` shorthand. */

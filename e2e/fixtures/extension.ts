@@ -49,6 +49,7 @@ export const test = base.extend<ExtensionFixtures>({
 
   workbenchPage: async ({ context, extensionId }, use) => {
     const page = await context.newPage();
+    await page.bringToFront();
     await page.goto(`chrome-extension://${extensionId}/index.html`);
     await page.waitForLoadState('domcontentloaded');
     await use(page);

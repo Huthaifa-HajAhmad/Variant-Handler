@@ -193,18 +193,19 @@ export function deriveQueryKey(parsed: ParsedVariant, build: GenomeBuild): strin
     // Genomic coordinates are build-dependent, so the suffix is required here.
     return `${base}@${build}`;
   }
-  if (parsed.transcript) {
+  const explicitTranscript = parsed.transcriptBackfilled ? undefined : parsed.transcript;
+  if (explicitTranscript) {
     if (parsed.codingChange) {
       // The `c.` notation itself is build-independent, but everything we derive
       // from it (VEP genomic coordinates, gnomAD, ClinVar, ref-allele check) is
       // assembly-specific. The build suffix is required so that toggling the
       // build changes the key, re-triggers the fetch and avoids stale cache hits.
-      return `${parsed.transcript}:${parsed.codingChange}@${build}`;
+      return `${explicitTranscript}:${parsed.codingChange}@${build}`;
     }
     if (parsed.proteinChange) {
       // Protein changes require Ensembl VEP genomic coordinate mapping, which is build-dependent.
       // Append build suffix to ensure we query the correct assembly.
-      return `${parsed.transcript}:${parsed.proteinChange}@${build}`;
+      return `${explicitTranscript}:${parsed.proteinChange}@${build}`;
     }
   }
   if (parsed.geneSymbol) {

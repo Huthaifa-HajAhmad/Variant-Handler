@@ -35,6 +35,13 @@ export type EnrichmentSourceProvider =
 
 export type ProviderStatus = 'pending' | 'ok' | 'skipped' | 'error';
 
+export type TranscriptLabel =
+  | 'MANE Select'
+  | 'MANE Plus Clinical'
+  | 'Canonical'
+  | 'RefSeq Select'
+  | 'Alternative';
+
 export interface EnrichmentData {
   rsId?: string;
   geneSymbol?: string;
@@ -58,6 +65,7 @@ export interface EnrichmentData {
   amPred?: string;
   bayesDelScore?: number;
   bayesDelPred?: string;
+  bayesDelModel?: 'noAF' | 'addAF';
   spliceAiScore?: number;
   spliceAiPred?: string;
   acmgClassification?: string;
@@ -74,6 +82,7 @@ export interface EnrichmentData {
   proteinNote?: string;        // Alternative isoform explanation note
   codingChange?: string;       // HGVSc resolved live
   transcript?: string;         // HGVSc transcript resolved live
+  transcriptLabel?: TranscriptLabel; // Clinical transcript designation (MANE Select > MANE Plus Clinical > Canonical > Alternative)
   refMismatch?: string;        // Warning message if reference allele mismatches reference genome
   validationWarning?: string;  // VariantValidator / disambiguation warning message
   ambiguousCandidates?: string[]; // Candidate HGVSg values when an rsID or GENE:p. is multi-allelic
