@@ -6,6 +6,8 @@
  */
 
 import { ParsedVariant, GenomeBuild, hasRealAllele } from '../parser';
+import { PerformFetch } from './types';
+import { liftoverViaGeneBe } from '../genebe';
 
 const sequenceCache = new Map<string, string>();
 const MAX_SEQUENCE_CACHE_ENTRIES = 100;
@@ -159,8 +161,8 @@ export async function validateRefAllele(
 
 /**
  * Optional, non-blocking follow-up to a reference-allele mismatch: lifts the
- * coordinate to the other assembly via Ensembl `/map`, then checks whether the
- * entered reference allele matches THERE. Returns a hint string, or null when
+ * coordinate to the other assembly via GeneBe `/v2/liftover`, then checks whether
+ * the entered reference allele matches THERE. Returns a hint string, or null when
  * there is no evidence (no mapping, length change, mismatch, or any failure).
  *
  * Callers must not await this on the critical path of the live lookup.
@@ -168,7 +170,7 @@ export async function validateRefAllele(
 export async function suggestBuildForRefMismatch(
   parsed: ParsedVariant,
   build: GenomeBuild,
-  performFetch: (url: string) => Promise<any>
+  performFetch: PerformFetch
 ): Promise<string | null> {
   if (!parsed.chromosome || !parsed.position || !parsed.ref) return null;
   const pos = parseInt(parsed.position, 10);
@@ -178,19 +180,16 @@ export async function suggestBuildForRefMismatch(
 
   const otherBuild: GenomeBuild = build === 'GRCh37' ? 'GRCh38' : 'GRCh37';
   const otherDb = otherBuild === 'GRCh37' ? 'hg19' : 'hg38';
-  const endPos = pos + refSeq.length - 1;
 
   try {
-    const mapUrl = `https://rest.ensembl.org/map/human/${build}/${parsed.chromosome}:${pos}..${endPos}:1/${otherBuild}?content-type=application/json`;
-    const mapRes = await performFetch(mapUrl);
-    const mappings = mapRes && Array.isArray(mapRes.mappings) ? mapRes.mappings : [];
-    // Require an unambiguous, length-preserving mapping.
-    if (mappings.length !== 1) return null;
-    const mapped = mappings[0]?.mapped;
-    if (!mapped || typeof mapped.start !== 'number' || typeof mapped.end !== 'number') return null;
-    if (mapped.end - mapped.start + 1 !== refSeq.length) return null;
+    const query =
+      refSeq.length > 1
+        ? `chr${parsed.chromosome}:${pos}-${pos + refSeq.length - 1}`
+        : `chr${parsed.chromosome}:${pos}`;
+    const mapped = await liftoverViaGeneBe(query, build, otherBuild, performFetch);
+    if (!mapped || mapped.end - mapped.start + 1 !== refSeq.length) return null;
 
-    const chrom = mapped.seq_region_name || parsed.chromosome;
+    const chrom = mapped.chr || parsed.chromosome;
     const startParam = mapped.start - 1;
     const endParam = mapped.end;
     const cacheKey = `${otherDb}:${chrom}:${startParam}:${endParam}`;

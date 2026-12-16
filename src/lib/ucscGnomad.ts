@@ -1,4 +1,5 @@
 import { GenomeBuild } from './parser';
+import { PerformFetch } from './enrichment/types';
 
 export interface UcscGnomadResult {
   gnomadV4ExomeAf?: number;
@@ -119,4 +120,66 @@ export async function resolveGnomadV4(
   }
 
   return result;
+}
+
+/**
+ * Resolves CADD v1.7 PHRED scores from UCSC Genome Browser bigWig tracks on both GRCh38 (hg38) and GRCh37 (hg19).
+ * Only concrete 1-bp SNVs are supported (`cadd1_7_{A|C|G|T}`).
+ */
+export async function resolveUcscCadd17(
+  chrom: string,
+  pos: string | number,
+  ref: string,
+  alt: string,
+  build: GenomeBuild,
+  performFetch: PerformFetch,
+): Promise<number | undefined> {
+  let cleanChrom = chrom.trim().replace(/^chr/i, '');
+  if (cleanChrom.toUpperCase() === 'MT') cleanChrom = 'M';
+  const posNum = typeof pos === 'number' ? pos : parseInt(String(pos).trim(), 10);
+  const cleanRef = ref.trim().toUpperCase();
+  const cleanAlt = alt.trim().toUpperCase();
+
+  if (
+    !cleanChrom ||
+    !Number.isInteger(posNum) ||
+    posNum < 1 ||
+    cleanRef.length !== 1 ||
+    cleanAlt.length !== 1 ||
+    !/^[ACGT]$/.test(cleanRef) ||
+    !/^[ACGT]$/.test(cleanAlt) ||
+    cleanRef === cleanAlt
+  ) {
+    return undefined;
+  }
+
+  const genome = build === 'GRCh37' ? 'hg19' : 'hg38';
+  const track = `cadd1_7_${cleanAlt}`;
+  const url = `https://api.genome.ucsc.edu/getData/track?genome=${genome};track=${track};chrom=chr${cleanChrom};start=${posNum - 1};end=${posNum}`;
+
+  try {
+    const data = await performFetch(url);
+    const entries = data?.[track];
+    if (Array.isArray(entries) && entries.length > 0) {
+      const expectedChromUpper = cleanChrom.toUpperCase();
+      const matched = entries.find((entry: any) => {
+        if (!entry || typeof entry !== 'object') return false;
+        if (entry.chrom !== undefined) {
+          const entryChrom = String(entry.chrom).replace(/^chr/i, '').toUpperCase();
+          if (entryChrom !== expectedChromUpper) return false;
+        }
+        if (entry.start !== undefined && entry.start > posNum - 1) return false;
+        if (entry.end !== undefined && entry.end < posNum) return false;
+        return typeof entry.value === 'number' && Number.isFinite(entry.value);
+      });
+      if (matched) {
+        return matched.value;
+      }
+    }
+  } catch (e: any) {
+    if (e?.name === 'AbortError' || e?.is429) throw e;
+    console.warn('[VariantHandler] resolveUcscCadd17 failed:', e);
+  }
+
+  return undefined;
 }

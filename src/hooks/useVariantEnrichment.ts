@@ -1,45 +1,95 @@
 /**
  * Variant Handler — useVariantEnrichment
  *
- * Live variant annotation hook backed by the MyVariant.info public API,
- * Ensembl VEP, ClinVar direct, gnomAD v4, and NCBI ALFA.
+ * Live variant annotation hook backed by faster, up-to-date clinical & genomic APIs:
+ *   - GeneBe (/v1/variant, /v2/convert, /v2/liftover)
+ *   - VariantValidator (RefSeq transcript HGVS & MANE Select on GRCh38/GRCh37)
+ *   - EMBL-EBI ProtVar (UniProt protein mapping)
+ *   - dbNSFP v5.4c (query.dbnsfp.org Cloudflare CDN /data/variant + /api/query + per-user custom URL)
+ *   - All of Us Research Program CDR v8 (public.api.researchallofus.org)
+ *   - UCSC Genome Browser (gnomAD v4.1 on hg38 + CADD v1.7 on hg38/hg19 + sequence validation)
+ *   - ClinVar Direct (NCBI E-utilities with optional per-user NCBI API key)
  *
- * Acts as the L2 enrichment layer: the local parser (L1) runs synchronously
- * and instantly; this hook fires asynchronously after a 300 ms debounce (or
- * immediately via lookupInstantly) and fans out independent providers
- * concurrently at t = 0 while streaming partial annotations into the UI.
+ * Acts as the L2 enrichment layer: the local parser (L1) runs synchronously;
+ * this hook fans out independent providers concurrently at t = 0 while streaming
+ * partial annotations into the UI.
  */
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { ParsedVariant, GenomeBuild, hasRealAllele } from '../lib/parser';
 import { resolveClinVarDirect, ClinVarDirectResult } from '../lib/clinvarDirect';
-import { resolveGnomadV4 } from '../lib/ucscGnomad';
-import { resolveNcbiAlfa } from '../lib/ncbiAlfa';
+import { resolveGnomadV4, resolveUcscCadd17 } from '../lib/ucscGnomad';
+import { resolveAllOfUs } from '../lib/allOfUs';
+import {
+  convertViaGeneBeDetailed,
+  liftoverViaGeneBe,
+  resolveGeneBeVariant,
+} from '../lib/genebe';
+import {
+  resolveVariantValidator,
+  resolveVariantValidatorDual,
+  VariantValidatorResult,
+} from '../lib/variantValidator';
+import { resolveProtVar } from '../lib/protvar';
+import { resolveDbnsfp } from '../lib/dbnsfp';
+import {
+  loadProviderConfig,
+  buildGeneBeAuthHeader,
+  UserProviderConfig,
+} from '../lib/enrichment/providerConfig';
 
-import { EnrichmentData, EnrichmentProvider, EnrichmentSourceProvider, UseVariantEnrichmentResult, InFlightEntry } from '../lib/enrichment/types';
+import {
+  EnrichmentData,
+  EnrichmentProvider,
+  EnrichmentSourceProvider,
+  FetchRequestOptions,
+  PerformFetch,
+  ProviderStatus,
+  UseVariantEnrichmentResult,
+  InFlightEntry,
+} from '../lib/enrichment/types';
 import {
   memoryCache,
   cacheReady,
   clearEnrichmentCache,
   savePersistentCache,
   deriveQueryKey,
+  hasBlockingCacheStatus,
   isValidCacheEntry,
   DEBOUNCE_MS,
 } from '../lib/enrichment/cache';
-import { resolveUcscSequence, validateRefAllele, suggestBuildForRefMismatch } from '../lib/enrichment/ucscSequence';
-import { parseApiResponse, API_BASE, FIELDS } from '../lib/enrichment/responseParsers';
+import {
+  resolveUcscSequence,
+  validateRefAllele,
+  suggestBuildForRefMismatch,
+  reverseComplement,
+} from '../lib/enrichment/ucscSequence';
 import { abortableSleep, fetchAlternativeSuggestions, parseRetryAfterSeconds } from '../lib/enrichment/networkServices';
 
-// Re-export public utilities & types for backward compatibility & testing
+// Re-export public utilities & types for downstream consumers & tests
 export type { EnrichmentData, UseVariantEnrichmentResult, InFlightEntry } from '../lib/enrichment/types';
 export { deriveQueryKey, clearEnrichmentCache } from '../lib/enrichment/cache';
 export { resolveUcscSequence, validateRefAllele, suggestBuildForRefMismatch } from '../lib/enrichment/ucscSequence';
-export { parseApiResponse } from '../lib/enrichment/responseParsers';
+export { parseGeneBeVariant } from '../lib/genebe';
+export { parseVariantValidatorResponse } from '../lib/variantValidator';
 
 const GENOMIC_KEY_REGEX =
   /^chr(2[0-2]|1[0-9]|[1-9]|X|Y|MT|M):g\.([0-9]+)(?:[_-]([0-9]+))?(?:([ACGTN\-]+)>([ACGTN\-]+)|(delins|del|ins|dup|inv)([ACGTN]*))$/i;
 
+const CANONICAL_SOURCE_ORDER: readonly EnrichmentSourceProvider[] = [
+  'genebe',
+  'variantvalidator',
+  'protvar',
+  'dbnsfp',
+  'clinvar',
+];
+
+const REFSEQ_TRANSCRIPT_PREFIX_REGEX = /^(NM_|NR_|NP_|XM_|XR_)/i;
+const CONCRETEDNA_SNV_REGEX = /^[ACGT]$/i;
+
+const DIRECT_FETCH_TIMEOUT_MS = 20_000;
+
 const inFlightRequests = new Map<string, InFlightEntry>();
-let rateLimitResetTime = 0;
+const hostRateLimitResetTimes = new Map<string, number>();
 const fallbackContextPrefix = Math.random().toString(36).slice(2, 10);
 let requestCounter = 0;
 
@@ -51,133 +101,46 @@ function nextRequestId(): string {
 }
 
 export function _resetRateLimits(): void {
-  rateLimitResetTime = 0;
+  hostRateLimitResetTimes.clear();
 }
 
 function isAbortError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { name?: string }).name === 'AbortError';
 }
 
-const COMPLEMENT_MAP: Record<string, string> = {
-  A: 'T',
-  T: 'A',
-  C: 'G',
-  G: 'C',
-  N: 'N',
-};
-
-/** Reverse-complements a DNA allele so minus-strand VEP transcript alleles map to forward genomic strand. */
-export function reverseComplementDna(seq: string): string {
-  let out = '';
-  for (let i = seq.length - 1; i >= 0; i--) {
-    const ch = seq[i].toUpperCase();
-    out += COMPLEMENT_MAP[ch] ?? ch;
-  }
-  return out;
-}
-
-/** Formats a single Ensembl VEP record into a forward-strand genomic HGVSg key (`chrN:g....`). */
-export function extractHgvsgFromVepRecord(v: any): string | null {
-  const chrom = v?.seq_region_name;
-  const start = v?.start;
-  const end = v?.end;
-  if (!chrom || !start) return null;
-
-  if (typeof v?.hgvsg === 'string' && v.hgvsg.includes(':g.')) {
-    const gIdx = v.hgvsg.indexOf(':g.');
-    return `chr${chrom}${v.hgvsg.slice(gIdx)}`;
-  }
-
-  // Ensembl `vcf_string=1` always uses forward genomic strand coordinates and alleles.
-  // Use it directly for concrete single-nucleotide substitutions so minus-strand genes
-  // never leak inverted transcript-strand alleles.
-  if (typeof v?.vcf_string === 'string') {
-    const vcfMatch = v.vcf_string.trim().match(/^([^-]+)-(\d+)-([ACGTN]+)-([ACGTN]+)$/i);
-    if (vcfMatch && vcfMatch[3].length === 1 && vcfMatch[4].length === 1) {
-      return `chr${chrom}:g.${vcfMatch[2]}${vcfMatch[3].toUpperCase()}>${vcfMatch[4].toUpperCase()}`;
-    }
-  }
-
-  const alleleString = v?.allele_string;
-  if (typeof alleleString !== 'string') return null;
-  const parts = alleleString.split('/');
-  if (parts.length < 2) return null;
-
-  const isMinusStrand = v?.strand === -1 || v?.strand === '-1';
-  const rawRef = parts[0];
-  const rawAlt = parts[1];
-  const ref = isMinusStrand && rawRef !== '-' && /^[ACGTN]+$/i.test(rawRef)
-    ? reverseComplementDna(rawRef)
-    : rawRef;
-  const alt = isMinusStrand && rawAlt !== '-' && /^[ACGTN]+$/i.test(rawAlt)
-    ? reverseComplementDna(rawAlt)
-    : rawAlt;
-  const range = typeof end === 'number' && end > start ? `${start}_${end}` : String(start);
-
-  if (ref === '-' || alt === '-') {
-    if (alt === '-' && /^[ACGTN]+$/i.test(ref)) {
-      return `chr${chrom}:g.${range}del`;
-    }
-    if (ref === '-' && /^[ACGTN]+$/i.test(alt)) {
-      const s = Number(start);
-      const e = typeof end === 'number' ? end : s;
-      const insStart = Math.min(s, e);
-      const insEnd = Math.max(s, e) === insStart ? insStart + 1 : Math.max(s, e);
-      return `chr${chrom}:g.${insStart}_${insEnd}ins${alt}`;
-    }
-    return null;
-  }
-
-  if (/^[ACGTN]+$/i.test(ref) && /^[ACGTN]+$/i.test(alt)) {
-    return `chr${chrom}:g.${range}${ref}>${alt}`;
-  }
-  return null;
-}
-
-/** Formats an out-of-bounds cDNA coordinate error with cross-build or alternative transcript hints. */
-async function formatCdnaBoundsError(
-  errMsg: string,
-  accession: string | undefined,
-  changeNotation: string,
-  build: GenomeBuild,
-  performFetch: (url: string) => Promise<any>,
-): Promise<string | null> {
-  const boundsMatch = errMsg.match(
-    /Unable to map the cDNA coordinates\s+([0-9+-\s*]+) to genomic coordinates for Transcript\s+(?:rna-)?([A-Za-z0-9_.-]+)/i,
-  );
-  if (!boundsMatch) return null;
-
-  const pos = boundsMatch[1].trim();
-  const tx = boundsMatch[2].trim();
-  let clearMsg = `No annotations found. A potential transcript-coordinate mismatch was detected: c.${pos} is out of bounds for ${tx}.`;
-
-  const otherBuild: GenomeBuild = build === 'GRCh37' ? 'GRCh38' : 'GRCh37';
-  const otherServerBase = otherBuild === 'GRCh37' ? 'https://grch37.rest.ensembl.org' : 'https://rest.ensembl.org';
-  let isValidOnOther = false;
-  if (accession) {
-    const otherVepUrl = `${otherServerBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(accession)}:${encodeURIComponent(changeNotation)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
+async function runOptionalWith429Retry<T>(
+  fn: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  let optAttempts = 0;
+  while (true) {
     try {
-      const otherVepData = await performFetch(otherVepUrl);
-      if (Array.isArray(otherVepData) && otherVepData.length > 0) {
-        isValidOnOther = true;
+      return await fn();
+    } catch (err: any) {
+      if (isAbortError(err) || signal.aborted) {
+        throw err;
       }
-    } catch {
-      // ignore cross-build probe failure
+      if (err?.is429) {
+        optAttempts++;
+        const hostKey =
+          typeof err.rateLimitHost === 'string' && err.rateLimitHost
+            ? err.rateLimitHost
+            : 'global';
+        const baseRetrySec = err.retryAfter || 5;
+        const backoffSec = Math.round(
+          baseRetrySec * Math.pow(1.5, optAttempts - 1) + Math.random() * 2,
+        );
+        hostRateLimitResetTimes.set(hostKey, Date.now() + backoffSec * 1000);
+        if (optAttempts <= 2) {
+          await abortableSleep(backoffSec * 1000, signal);
+          continue;
+        }
+        throw new Error(`Rate limit exceeded for ${hostKey}`);
+      }
+      throw err;
     }
   }
-
-  if (isValidOnOther) {
-    clearMsg += ` Switch build to ${otherBuild}?`;
-  } else {
-    const alternatives = await fetchAlternativeSuggestions(changeNotation, performFetch);
-    if (alternatives.length > 0) {
-      clearMsg += ` Did you mean: ${alternatives.join(' or ')}?`;
-    }
-  }
-  return clearMsg;
 }
-
-const CANONICAL_SOURCE_ORDER: readonly EnrichmentSourceProvider[] = ['myvariant', 'ensembl', 'clinvar'];
 
 function addEnrichmentSource(target: EnrichmentData, provider: EnrichmentSourceProvider): void {
   const nextSet = new Set<EnrichmentSourceProvider>(target.sources ?? []);
@@ -194,144 +157,71 @@ function addEnrichmentSource(target: EnrichmentData, provider: EnrichmentSourceP
   }
 }
 
-/** Selects the highest-priority VEP transcript consequence and merges it into `target`. */
-function applyVepConsequences(
-  vepArr: any[],
-  target: EnrichmentData,
-  fallbackChangeType?: string,
-): boolean {
-  if (!Array.isArray(vepArr) || vepArr.length === 0) return false;
-  const v = vepArr[0];
-  const rawHgvsg =
-    v.hgvsg ||
-    (Array.isArray(v.colocated_variants)
-      ? v.colocated_variants.find((cv: any) => cv.id?.startsWith('chr'))?.id
-      : undefined);
-  if (rawHgvsg && !target.hgvsg) {
-    target.hgvsg = Array.isArray(rawHgvsg) ? rawHgvsg[0] : rawHgvsg;
-  }
+/** Formats an out-of-bounds cDNA diagnostic with cross-build or alternative transcript hints. */
+async function formatCdnaBoundsError(
+  errMsg: string,
+  accession: string | undefined,
+  changeNotation: string,
+  build: GenomeBuild,
+  performFetch: PerformFetch,
+  ncbiApiKey?: string,
+): Promise<string | null> {
+  const isOutOfBounds =
+    /out of (?:bounds|range|transcript|sequence)|beyond.*transcript|exceeds.*length|Unable to map.*cDNA/i.test(errMsg);
+  if (!isOutOfBounds) return null;
 
-  const consequences = v.transcript_consequences || [];
-  const getConsequenceScore = (c: any): number => {
-    let score = 0;
-    const isMane = !!c.mane_select || (Array.isArray(c.mane) && c.mane.includes('MANE_Select'));
-    if (isMane) score += 1000;
-    const hasHgvsp = !!c.hgvsp;
-    const hasHgvsc = !!c.hgvsc || (c.cds_start !== undefined && c.cds_start !== null);
-    const isProteinCoding = c.biotype === 'protein_coding';
-    if (hasHgvsp && isProteinCoding) score += 100;
-    else if (hasHgvsp) score += 50;
-    else if (hasHgvsc && isProteinCoding) score += 30;
-    else if (hasHgvsc) score += 10;
-    return score;
-  };
+  let clearMsg = `No annotations found. A potential transcript-coordinate mismatch was detected for ${accession ? `${accession}:${changeNotation}` : changeNotation}.`;
 
-  const sortedCons = [...consequences].sort(
-    (a: any, b: any) => getConsequenceScore(b) - getConsequenceScore(a),
-  );
-  const bestCons = sortedCons[0];
-  if (!bestCons) return false;
-
-  if (bestCons.gene_symbol) {
-    target.geneSymbol = bestCons.gene_symbol;
-  }
-
-  if (bestCons.hgvsc) {
-    const parts = bestCons.hgvsc.split(':');
-    if (parts.length > 1) {
-      const rawMane = bestCons.mane_select || bestCons.refseq_match;
-      const nmMatch = typeof rawMane === 'string' ? rawMane.match(/NM_\d+(?:\.\d+)?/i) : null;
-      target.transcript = nmMatch ? nmMatch[0] : target.transcript || parts[0];
-      target.codingChange = parts[1];
-    } else if (bestCons.hgvsc.startsWith('c.')) {
-      target.codingChange = bestCons.hgvsc;
-    }
-  } else {
-    let constructedChange = '';
-    const cdsStartVal =
-      bestCons.cds_start !== undefined && bestCons.cds_start !== null
-        ? parseInt(bestCons.cds_start, 10)
-        : NaN;
-    const cdsEndVal =
-      bestCons.cds_end !== undefined && bestCons.cds_end !== null
-        ? parseInt(bestCons.cds_end, 10)
-        : cdsStartVal;
-    if (!isNaN(cdsStartVal)) {
-      const variantAllele =
-        typeof bestCons.variant_allele === 'string' ? bestCons.variant_allele.toLowerCase() : '';
-      if (variantAllele === 'deletion' || variantAllele === 'del' || fallbackChangeType === 'del') {
-        constructedChange =
-          cdsStartVal !== cdsEndVal && !isNaN(cdsEndVal)
-            ? `c.${cdsStartVal}_${cdsEndVal}del`
-            : `c.${cdsStartVal}del`;
-      } else if (
-        variantAllele === 'duplication' ||
-        variantAllele === 'dup' ||
-        fallbackChangeType === 'dup'
-      ) {
-        constructedChange =
-          cdsStartVal !== cdsEndVal && !isNaN(cdsEndVal)
-            ? `c.${cdsStartVal}_${cdsEndVal}dup`
-            : `c.${cdsStartVal}dup`;
-      } else if (
-        variantAllele === 'inversion' ||
-        variantAllele === 'inv' ||
-        fallbackChangeType === 'inv'
-      ) {
-        constructedChange =
-          cdsStartVal !== cdsEndVal && !isNaN(cdsEndVal)
-            ? `c.${cdsStartVal}_${cdsEndVal}inv`
-            : `c.${cdsStartVal}inv`;
-      } else if (
-        variantAllele === 'insertion' ||
-        variantAllele === 'ins' ||
-        fallbackChangeType === 'ins'
-      ) {
-        constructedChange =
-          cdsStartVal !== cdsEndVal && !isNaN(cdsEndVal)
-            ? `c.${cdsStartVal}_${cdsEndVal}ins`
-            : `c.${cdsStartVal}ins`;
+  const otherBuild: GenomeBuild = build === 'GRCh37' ? 'GRCh38' : 'GRCh37';
+  if (accession && REFSEQ_TRANSCRIPT_PREFIX_REGEX.test(accession) && changeNotation) {
+    try {
+      const otherRes = await resolveVariantValidator(`${accession}:${changeNotation}`, otherBuild, performFetch);
+      if (otherRes.hgvsg) {
+        clearMsg += ` Switch build to ${otherBuild}?`;
+        return clearMsg;
       }
-    }
-
-    if (constructedChange) {
-      target.codingChange = constructedChange;
-      const resolvedTx = bestCons.mane_select
-        ? typeof bestCons.mane_select === 'string'
-          ? bestCons.mane_select.split(' ')[0]
-          : undefined
-        : bestCons.transcript_id;
-      if (resolvedTx) {
-        target.transcript = resolvedTx;
-      }
+    } catch {
+      // ignore cross-build check failure
     }
   }
 
-  if (bestCons.hgvsp) {
-    const parts = bestCons.hgvsp.split(':');
-    target.proteinChange = parts.length > 1 ? parts[1] : parts[0];
-  } else {
-    if (target.proteinChange) {
-      target.proteinNote = `${target.proteinChange} in alternative transcript`;
+  try {
+    const alternatives = await fetchAlternativeSuggestions(changeNotation, performFetch, ncbiApiKey);
+    if (alternatives.length > 0) {
+      clearMsg += ` Did you mean: ${alternatives.join(' or ')}?`;
     }
-    target.proteinChange = undefined;
+  } catch {
+    // ignore suggestion lookup failure
   }
-
-  if (target.geneSymbol || target.codingChange) {
-    addEnrichmentSource(target, 'ensembl');
-  }
-
-  return true;
+  return clearMsg;
 }
 
-/** Creates an abort-aware fetcher routed through the MV3 background worker or direct fetch. */
-function createPerformFetch(signal: AbortSignal): (targetUrl: string) => Promise<any> {
-  return async (targetUrl: string) => {
+/** Creates an abort-aware fetcher routed through the MV3 background worker or direct CORS fetch. */
+function createPerformFetch(signal: AbortSignal): PerformFetch {
+  return async (targetUrl: string, options?: FetchRequestOptions) => {
     if (signal.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    const method = options?.method === 'POST' ? 'POST' : 'GET';
+    const body = options?.body;
+    const headers = options?.headers;
+    const directFetch = options?.directFetch === true;
+
+    let targetHostname = '';
+    try {
+      targetHostname = new URL(targetUrl).hostname.toLowerCase();
+    } catch {
+      targetHostname = '';
+    }
+    if (targetHostname) {
+      const resetAt = hostRateLimitResetTimes.get(targetHostname) ?? 0;
+      if (Date.now() < resetAt) {
+        await abortableSleep(resetAt - Date.now(), signal);
+      }
+    }
+
+    if (!directFetch && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       const requestId = nextRequestId();
       const response = await new Promise<{
         success: boolean;
@@ -366,7 +256,14 @@ function createPerformFetch(signal: AbortSignal): (targetUrl: string) => Promise
         signal.addEventListener('abort', onAbort, { once: true });
 
         chrome.runtime.sendMessage(
-          { type: 'FETCH_VARIANT_ENRICHMENT', url: targetUrl, requestId },
+          {
+            type: 'FETCH_VARIANT_ENRICHMENT',
+            url: targetUrl,
+            method,
+            ...(body !== undefined ? { body } : {}),
+            ...(headers ? { headers } : {}),
+            requestId,
+          },
           (res) => {
             signal.removeEventListener('abort', onAbort);
             const err = chrome.runtime?.lastError;
@@ -388,6 +285,7 @@ function createPerformFetch(signal: AbortSignal): (targetUrl: string) => Promise
           const errObj = new Error('Too many requests') as any;
           errObj.is429 = true;
           errObj.retryAfter = response.retryAfter;
+          errObj.rateLimitHost = targetHostname || 'global';
           throw errObj;
         }
         throw new Error(response.error || 'Failed to fetch variant enrichment');
@@ -395,42 +293,75 @@ function createPerformFetch(signal: AbortSignal): (targetUrl: string) => Promise
       return response.data;
     }
 
-    const res = await fetch(targetUrl, {
-      signal,
-      headers: { Accept: 'application/json' },
-    });
-    if (res.status === 429) {
-      const retryAfter = parseRetryAfterSeconds(res.headers.get('Retry-After'), 5);
-      const errObj = new Error('Too many requests') as any;
-      errObj.is429 = true;
-      errObj.retryAfter = retryAfter;
-      throw errObj;
-    }
-    if (!res.ok) {
-      if (res.status === 404) {
-        return { notfound: true };
+    const fetchHeaders: Record<string, string> = {
+      Accept: 'application/json',
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
+    };
+
+    const directController = new AbortController();
+    let timedOut = false;
+    const forwardSignalAbort = () => directController.abort();
+    signal.addEventListener('abort', forwardSignalAbort, { once: true });
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      directController.abort();
+    }, DIRECT_FETCH_TIMEOUT_MS);
+
+    try {
+      const res = await fetch(targetUrl, {
+        method,
+        signal: directController.signal,
+        headers: fetchHeaders,
+        ...(directFetch
+          ? { redirect: 'error' as RequestRedirect, credentials: 'omit' as RequestCredentials }
+          : {}),
+        ...(method === 'POST' && body !== undefined
+          ? { body: typeof body === 'string' ? body : JSON.stringify(body) }
+          : {}),
+      });
+      if (res.status === 429) {
+        const retryAfter = parseRetryAfterSeconds(res.headers.get('Retry-After'), 5);
+        const errObj = new Error('Too many requests') as any;
+        errObj.is429 = true;
+        errObj.retryAfter = retryAfter;
+        errObj.rateLimitHost = targetHostname || 'global';
+        throw errObj;
       }
-      try {
-        const text = await res.text();
-        let parsedJson: any = null;
+      if (!res.ok) {
+        if (res.status === 404) {
+          return { notfound: true };
+        }
         try {
-          parsedJson = JSON.parse(text);
-        } catch {
-          if (text && text.length < 200 && !text.includes('<html>')) {
-            throw new Error(text);
+          const text = await res.text();
+          let parsedJson: any = null;
+          try {
+            parsedJson = JSON.parse(text);
+          } catch {
+            if (text && text.length < 200 && !text.includes('<html>')) {
+              throw new Error(text);
+            }
           }
+          if (parsedJson && typeof parsedJson.error === 'string' && parsedJson.error) {
+            throw new Error(parsedJson.error);
+          }
+        } catch (bodyErr: any) {
+          throw bodyErr;
         }
-        if (parsedJson && typeof parsedJson.error === 'string' && parsedJson.error) {
-          throw new Error(parsedJson.error);
-        }
-      } catch (bodyErr: any) {
-        throw bodyErr;
+        const statusText =
+          res.statusText || (res.status === 400 ? 'Bad Request' : res.status === 404 ? 'Not Found' : 'Error');
+        throw new Error(`API error ${res.status}: ${statusText}`);
       }
-      const statusText =
-        res.statusText || (res.status === 400 ? 'Bad Request' : res.status === 404 ? 'Not Found' : 'Error');
-      throw new Error(`API error ${res.status}: ${statusText}`);
+      return await res.json();
+    } catch (fetchErr: any) {
+      if (timedOut && !signal.aborted) {
+        throw new Error('Upstream request timed out after 20s');
+      }
+      throw fetchErr;
+    } finally {
+      clearTimeout(timeoutId);
+      signal.removeEventListener('abort', forwardSignalAbort);
     }
-    return await res.json();
   };
 }
 
@@ -446,24 +377,33 @@ export function useVariantEnrichment(
 
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef      = useRef<AbortController | null>(null);
-  const ownedControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const ownedEntriesRef = useRef<Map<string, InFlightEntry>>(new Map());
   const currentQueryKeyRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
 
-  const abortOwnedRequests = useCallback(() => {
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
-    for (const [key, controller] of ownedControllersRef.current.entries()) {
-      controller.abort();
+  const releaseOwnedKey = useCallback((key: string, abortIfLast: boolean) => {
+    const held = ownedEntriesRef.current.get(key);
+    if (!held) return;
+    ownedEntriesRef.current.delete(key);
+    held.consumers = Math.max(0, held.consumers - 1);
+    if (abortIfLast && held.consumers === 0) {
+      held.abortController.abort();
       const active = inFlightRequests.get(key);
-      if (active?.abortController === controller) {
+      if (active === held) {
         inFlightRequests.delete(key);
       }
     }
-    ownedControllersRef.current.clear();
   }, []);
+
+  const abortOwnedRequests = useCallback(() => {
+    if (abortRef.current && ownedEntriesRef.current.size === 0) {
+      abortRef.current.abort();
+    }
+    abortRef.current = null;
+    for (const key of Array.from(ownedEntriesRef.current.keys())) {
+      releaseOwnedKey(key, true);
+    }
+  }, [releaseOwnedKey]);
 
   const resetEnrichmentState = useCallback(() => {
     requestSeqRef.current++;
@@ -488,7 +428,6 @@ export function useVariantEnrichment(
     ): Promise<EnrichmentData | undefined> => {
       const activeParsed = currentParsed;
       const selectedBuild: GenomeBuild = buildArg === 'GRCh37' ? 'GRCh37' : 'GRCh38';
-      const mvAssembly = selectedBuild === 'GRCh37' ? 'hg19' : 'hg38';
       const reqSeq = ++requestSeqRef.current;
 
       if (forceFresh) {
@@ -535,62 +474,80 @@ export function useVariantEnrichment(
         interface ResolvedCoordContext {
           activeQueryKey: string;
           genomicMatch: RegExpMatchArray | null;
-          initialVepData?: any[];
           resolvedHgvsg?: string;
         }
 
         const promise = (async (): Promise<EnrichmentData> => {
           const outerPerformFetch = createPerformFetch(abortController.signal);
+          const providerCfg: UserProviderConfig = loadProviderConfig();
+          const genebeAuthHeader = buildGeneBeAuthHeader(providerCfg);
+          const ncbiApiKey = providerCfg.ncbiApiKey || undefined;
+
           const rawQueryKey = queryKey.replace(/@(GRCh38|GRCh37)$/, '');
           const initialGenomicMatch = rawQueryKey.match(GENOMIC_KEY_REGEX);
           const isRsIdInput = /^rs\d+$/i.test(rawQueryKey);
           const targetSymbolOrTx = activeParsed.transcript || activeParsed.geneSymbol;
 
-          const providerStatus: Record<EnrichmentProvider, 'pending' | 'ok' | 'skipped' | 'error'> = {
-            myvariant: 'pending',
-            vep: 'pending',
+          const providerStatus: Record<EnrichmentProvider, ProviderStatus> = {
+            genebe: 'pending',
+            variantvalidator: 'pending',
+            protvar: 'pending',
+            dbnsfp: providerCfg.dbnsfpMode === 'off' ? 'skipped' : 'pending',
             clinvar: 'pending',
             gnomadV4: selectedBuild === 'GRCh38' ? 'pending' : 'skipped',
-            alfa: 'pending',
+            allOfUs: selectedBuild === 'GRCh38' ? 'pending' : 'skipped',
           };
 
-          // Commutative progressive accumulator (protected by authority flags) preserved across 429 retries
+          // Commutative progressive accumulator preserved across 429 retries
           const enrichmentData: EnrichmentData = {
             source: 'none',
             fetchedAt: Date.now(),
             ...(activeParsed.rsId ? { rsId: activeParsed.rsId } : {}),
             ...(activeParsed.codingChange ? { codingChange: activeParsed.codingChange } : {}),
+            ...(activeParsed.transcript ? { transcript: activeParsed.transcript } : {}),
+            ...(activeParsed.proteinChange ? { proteinChange: activeParsed.proteinChange } : {}),
             ...(activeParsed.geneSymbol ? { geneSymbol: activeParsed.geneSymbol } : {}),
             ...(initialGenomicMatch ? { hgvsg: rawQueryKey } : {}),
             providerStatus,
           };
 
           let hasAuthoritativeClinVar = false;
-          let hasVepConsequences = false;
-          let versionWarning: string | undefined;
+          let transcriptGroupRank = 0; // 0 = none/ProtVar preview, 1 = GeneBe, 2 = VariantValidator
+          const userHasCoding = Boolean(activeParsed.codingChange);
+          const userHasProtein = Boolean(activeParsed.proteinChange);
+          const userHasVersionedTx = Boolean(activeParsed.transcript && /\.\d+$/.test(activeParsed.transcript));
+          const userTxBase = activeParsed.transcript ? activeParsed.transcript.split('.')[0].toUpperCase() : '';
           let refMismatch: string | undefined;
           let refMismatchProbe: ParsedVariant | undefined;
           let refValidated = false;
           let resolvedCoordCtx: ResolvedCoordContext | null = null;
           let attempts = 0;
+          let pendingBackoffMs = 0;
 
           while (attempts < 3) {
             if (attempts > 0) {
               enrichmentData.fetchedAt = Date.now();
               for (const provider of Object.keys(providerStatus) as EnrichmentProvider[]) {
-                if (providerStatus[provider] !== 'ok' && providerStatus[provider] !== 'skipped') {
+                if (providerStatus[provider] === 'error') {
                   providerStatus[provider] = 'pending';
                 }
               }
+              if (resolvedCoordCtx && !resolvedCoordCtx.genomicMatch) {
+                resolvedCoordCtx = null;
+              }
             }
 
-            if (Date.now() < rateLimitResetTime) {
-              const waitMs = rateLimitResetTime - Date.now();
+            if (pendingBackoffMs > 0) {
+              const waitMs = pendingBackoffMs;
+              pendingBackoffMs = 0;
               if (requestSeqRef.current === reqSeq && currentQueryKeyRef.current === queryKey) {
                 setProgress(`Rate limited. Waiting ${Math.ceil(waitMs / 1000)}s before retry...`);
               }
               await abortableSleep(waitMs, abortController.signal);
             }
+
+            let step0VvAttempted = false;
+            let step0DbnsfpAttempted = false;
 
             const attemptController = new AbortController();
             const forwardOuterAbort = () => attemptController.abort();
@@ -621,55 +578,209 @@ export function useVariantEnrichment(
                 }
               };
 
-              // Idempotent ALFA trigger: launches as soon as rsId + concrete altAllele are known
-              let alfaPromise: Promise<void> | null = null;
-              const maybeStartAlfa = () => {
-                if (
-                  alfaPromise ||
-                  providerStatus.alfa === 'ok' ||
-                  providerStatus.alfa === 'skipped' ||
-                  isAttemptAborted()
-                ) {
+              const applyTranscriptGroup = (
+                sourceRank: 1 | 2,
+                tx?: string,
+                c?: string,
+                p?: string,
+              ): boolean => {
+                if (!tx && !c && !p) return false;
+                if (sourceRank < transcriptGroupRank) return false;
+
+                const sameBaseTx =
+                  !userTxBase || (tx ? tx.split('.')[0].toUpperCase() === userTxBase : false);
+
+                if (userTxBase) {
+                  let changed = false;
+                  if (!userHasVersionedTx && tx && sameBaseTx) {
+                    enrichmentData.transcript = tx;
+                    changed = true;
+                  }
+                  if (!userHasCoding && sameBaseTx && c) {
+                    enrichmentData.codingChange = c;
+                    changed = true;
+                  }
+                  if (!userHasProtein && (!tx || sameBaseTx)) {
+                    if (p) {
+                      enrichmentData.proteinChange = p;
+                      delete enrichmentData.proteinNote;
+                      changed = true;
+                    } else if (enrichmentData.proteinNote?.startsWith('UniProt ')) {
+                      delete enrichmentData.proteinChange;
+                      delete enrichmentData.proteinNote;
+                    }
+                  }
+                  if (sameBaseTx) {
+                    transcriptGroupRank = sourceRank;
+                  }
+                  return changed;
+                }
+
+                transcriptGroupRank = sourceRank;
+                let changed = false;
+                if (tx) {
+                  enrichmentData.transcript = tx;
+                  changed = true;
+                }
+                if (!userHasCoding && c) {
+                  enrichmentData.codingChange = c;
+                  changed = true;
+                }
+                if (!userHasProtein) {
+                  if (p) {
+                    enrichmentData.proteinChange = p;
+                    delete enrichmentData.proteinNote;
+                    changed = true;
+                  } else if (enrichmentData.proteinNote?.startsWith('UniProt ')) {
+                    delete enrichmentData.proteinChange;
+                    delete enrichmentData.proteinNote;
+                  }
+                }
+                return changed;
+              };
+
+              const liftGrch38ToGrch37Safe = async (
+                chr: string,
+                pos: string,
+                ref: string,
+                alt: string,
+              ): Promise<{ hgvsg: string; vvRes?: VariantValidatorResult; warning?: string }> => {
+                let vv37Err: any = null;
+                step0VvAttempted = true;
+                const vv37 = await resolveVariantValidatorDual(
+                  `${chr}-${pos}-${ref}-${alt}`,
+                  'GRCh38',
+                  'GRCh37',
+                  performFetch,
+                ).catch((err: any) => {
+                  if (isAbortError(err) || err?.is429) throw err;
+                  vv37Err = err;
+                  return null;
+                });
+
+                if (vv37?.hgvsg) {
+                  providerStatus.variantvalidator = 'ok';
+                  if (vv37.geneSymbol && !enrichmentData.geneSymbol) {
+                    enrichmentData.geneSymbol = vv37.geneSymbol;
+                  }
+                  applyTranscriptGroup(2, vv37.transcript, vv37.codingChange, vv37.proteinChange);
+                  mergeSource('variantvalidator');
+                  return { hgvsg: vv37.hgvsg, vvRes: vv37 };
+                }
+
+                providerStatus.variantvalidator = vv37Err ? 'error' : 'skipped';
+
+                const posNum = parseInt(pos, 10);
+                if (!Number.isInteger(posNum) || posNum < 1) {
+                  return { hgvsg: '', warning: 'Unable to lift invalid genomic position to GRCh37.' };
+                }
+                const locusQuery =
+                  ref.length > 1
+                    ? `chr${chr}:${posNum}-${posNum + ref.length - 1}`
+                    : `chr${chr}:${posNum}`;
+
+                const lifted = await liftoverViaGeneBe(
+                  locusQuery,
+                  'GRCh38',
+                  'GRCh37',
+                  performFetch,
+                  genebeAuthHeader,
+                ).catch((e: any) => {
+                  if (isAbortError(e) || e?.is429) throw e;
+                  return null;
+                });
+
+                if (!lifted || lifted.end - lifted.start + 1 !== ref.length) {
+                  return {
+                    hgvsg: '',
+                    warning: `Unable to lift chr${chr}:${pos} (${ref}>${alt}) cleanly to GRCh37.`,
+                  };
+                }
+
+                const liftedRef = lifted.strand === -1 ? reverseComplement(ref) : ref;
+                const liftedAlt = lifted.strand === -1 ? reverseComplement(alt) : alt;
+                const mismatch = await validateRefAllele(
+                  {
+                    raw: '',
+                    isValid: true,
+                    type: 'genomic',
+                    chromosome: lifted.chr,
+                    position: String(lifted.start),
+                    ref: liftedRef,
+                    alt: liftedAlt,
+                  },
+                  'GRCh37',
+                  performFetch,
+                );
+                if (mismatch) {
+                  return { hgvsg: '', warning: mismatch };
+                }
+
+                const hgvsg =
+                  liftedRef.length > 1
+                    ? `chr${lifted.chr}:g.${lifted.start}_${lifted.end}${liftedRef}>${liftedAlt}`
+                    : `chr${lifted.chr}:g.${lifted.start}${liftedRef}>${liftedAlt}`;
+                return { hgvsg };
+              };
+
+              const applyDbnsfpFields = (dbRes: Awaited<ReturnType<typeof resolveDbnsfp>>) => {
+                if (dbRes.skipped) {
+                  providerStatus.dbnsfp = 'skipped';
                   return;
                 }
-                const rsId = enrichmentData.rsId || activeParsed.rsId;
-                const altRaw = enrichmentData.hgvsg
-                  ? enrichmentData.hgvsg.split('>')[1] || activeParsed.alt
-                  : activeParsed.alt;
-                const altAllele = altRaw ? altRaw.replace(/@(GRCh38|GRCh37)$/, '') : undefined;
-                if (!rsId || !altAllele || altAllele === '-' || !/^[ACGTN]+$/i.test(altAllele)) return;
-
-                let alfaHadError = false;
-                const trackedAlfaFetch = async (url: string) => {
-                  try {
-                    return await performFetch(url);
-                  } catch (err: any) {
-                    if (!isAbortError(err) && !err?.is429) alfaHadError = true;
-                    throw err;
-                  }
-                };
-
-                const started = (async () => {
-                  try {
-                    const alfaRes = await resolveNcbiAlfa(rsId, altAllele, trackedAlfaFetch);
-                    if (isAttemptAborted()) return;
-                    if (alfaRes.alfaAf !== undefined) {
-                      enrichmentData.alfaAf = alfaRes.alfaAf;
-                    }
-                    providerStatus.alfa = alfaHadError ? 'error' : 'ok';
-                    publishProgress();
-                  } catch (alfaErr: any) {
-                    if (isAbortError(alfaErr) || alfaErr?.is429) throw alfaErr;
-                    console.warn('[VariantHandler] ALFA fetch failed:', alfaErr);
-                    if (!isAttemptAborted()) {
-                      providerStatus.alfa = 'error';
-                      publishProgress();
-                    }
-                  }
-                })();
-                // Prevent unhandled rejection if another provider throws 429 before await alfaPromise
-                started.catch(() => {});
-                alfaPromise = started;
+                let contributed = false;
+                if (dbRes.rsId && !enrichmentData.rsId) {
+                  enrichmentData.rsId = dbRes.rsId;
+                  contributed = true;
+                }
+                if (dbRes.geneSymbol && !enrichmentData.geneSymbol) {
+                  enrichmentData.geneSymbol = dbRes.geneSymbol;
+                  contributed = true;
+                }
+                if (dbRes.uniprotAccession && !enrichmentData.uniprotAccession) {
+                  enrichmentData.uniprotAccession = dbRes.uniprotAccession;
+                  contributed = true;
+                }
+                if (dbRes.hgvsg && !enrichmentData.hgvsg) {
+                  enrichmentData.hgvsg = dbRes.hgvsg;
+                  contributed = true;
+                }
+                if (dbRes.revelScore !== undefined && enrichmentData.revelScore === undefined) {
+                  enrichmentData.revelScore = dbRes.revelScore;
+                  contributed = true;
+                }
+                if (dbRes.amScore !== undefined && enrichmentData.amScore === undefined) {
+                  enrichmentData.amScore = dbRes.amScore;
+                  contributed = true;
+                }
+                if (dbRes.amPred && !enrichmentData.amPred) {
+                  enrichmentData.amPred = dbRes.amPred;
+                  contributed = true;
+                }
+                if (dbRes.bayesDelScore !== undefined && enrichmentData.bayesDelScore === undefined) {
+                  enrichmentData.bayesDelScore = dbRes.bayesDelScore;
+                  contributed = true;
+                }
+                if (dbRes.bayesDelPred && !enrichmentData.bayesDelPred) {
+                  enrichmentData.bayesDelPred = dbRes.bayesDelPred;
+                  contributed = true;
+                }
+                if (dbRes.clinvarVariationId && !enrichmentData.clinvarVariationId) {
+                  enrichmentData.clinvarVariationId = dbRes.clinvarVariationId;
+                }
+                if (
+                  selectedBuild === 'GRCh37' &&
+                  dbRes.allOfUsAf !== undefined &&
+                  enrichmentData.allOfUsAf === undefined
+                ) {
+                  enrichmentData.allOfUsAf = dbRes.allOfUsAf;
+                  if (dbRes.allOfUsAc !== undefined) enrichmentData.allOfUsAc = dbRes.allOfUsAc;
+                  if (dbRes.allOfUsAn !== undefined) enrichmentData.allOfUsAn = dbRes.allOfUsAn;
+                  enrichmentData.allOfUsSource = 'dbnsfp-250k';
+                  contributed = true;
+                }
+                if (contributed) mergeSource('dbnsfp');
+                providerStatus.dbnsfp = 'ok';
               };
 
               const needsStructuralUcsc = Boolean(
@@ -678,23 +789,26 @@ export function useVariantEnrichment(
                   !(hasRealAllele(initialGenomicMatch[4]) && hasRealAllele(initialGenomicMatch[5])),
               );
 
-              const needsStep0Vep = Boolean(
+              const isRefSeqInput = Boolean(
+                activeParsed.transcript && REFSEQ_TRANSCRIPT_PREFIX_REGEX.test(activeParsed.transcript),
+              );
+              const needsStep0Mapping = Boolean(
                 !initialGenomicMatch &&
                   !isRsIdInput &&
                   targetSymbolOrTx &&
                   (activeParsed.codingChange || activeParsed.proteinChange),
               );
 
-              // Kick off Step 0 VEP HGVS or UCSC structural sequence resolution at t=0
+              // ── Step 0: Resolve non-genomic or structural inputs to concrete genomic coordinates ──
               const coordReadyPromise: Promise<ResolvedCoordContext> = (async () => {
                 if (resolvedCoordCtx) {
                   return resolvedCoordCtx;
                 }
+
                 if (needsStructuralUcsc) {
                   const ucscRes = await resolveUcscSequence(activeParsed, selectedBuild, performFetch);
                   if (ucscRes) {
                     enrichmentData.hgvsg = ucscRes.resolvedHgvsg;
-                    mergeSource('myvariant');
                     publishProgress();
                     resolvedCoordCtx = {
                       activeQueryKey: ucscRes.resolvedHgvsg,
@@ -707,107 +821,389 @@ export function useVariantEnrichment(
                   return resolvedCoordCtx;
                 }
 
-                if (needsStep0Vep && targetSymbolOrTx) {
+                if (isRsIdInput) {
                   if (requestSeqRef.current === reqSeq && currentQueryKeyRef.current === queryKey) {
-                    setProgress(
-                      activeParsed.geneSymbol && !activeParsed.transcript
-                        ? `Mapping ${activeParsed.geneSymbol} coordinates and MANE transcript via VEP...`
-                        : 'Mapping transcript coordinates via VEP...',
-                    );
+                    setProgress(`Resolving ${rawQueryKey} coordinates via GeneBe...`);
                   }
-                  const serverBase =
-                    selectedBuild === 'GRCh37' ? 'https://grch37.rest.ensembl.org' : 'https://rest.ensembl.org';
-                  const changeNotation = (activeParsed.codingChange || activeParsed.proteinChange)!;
-                  const hgvsNotation = `${targetSymbolOrTx}:${changeNotation}`;
-                  const vepUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(hgvsNotation)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
+                  const dbnsfpAutoMode =
+                    providerCfg.dbnsfpMode === 'auto' || providerCfg.dbnsfpMode === 'custom';
+                  let gbRsIdConvErr: any = null;
+                  const [gbDetailed, initialDbRes] = await Promise.all([
+                    convertViaGeneBeDetailed(rawQueryKey, performFetch, genebeAuthHeader).catch((e: any) => {
+                      if (isAbortError(e) || e?.is429) throw e;
+                      gbRsIdConvErr = e;
+                      return { result: null } as { result: null; ambiguousCandidates?: string[] };
+                    }),
+                    dbnsfpAutoMode
+                      ? runOptionalWith429Retry(
+                          () =>
+                            resolveDbnsfp({
+                              rsId: rawQueryKey,
+                              build: selectedBuild,
+                              config: providerCfg,
+                              performFetch,
+                            }),
+                          attemptController.signal,
+                        )
+                          .then((res) => {
+                            step0DbnsfpAttempted = true;
+                            return res;
+                          })
+                          .catch((e: any) => {
+                            if (isAbortError(e)) throw e;
+                            step0DbnsfpAttempted = true;
+                            providerStatus.dbnsfp = 'error';
+                            return null;
+                          })
+                      : Promise.resolve(null),
+                  ]);
 
-                  let vepData: any[] | undefined;
-                  try {
-                    const resData = await performFetch(vepUrl);
-                    if (Array.isArray(resData) && resData.length > 0) {
-                      vepData = resData;
-                    }
-                  } catch (vepErr: any) {
-                    if (isAbortError(vepErr) || vepErr?.is429) throw vepErr;
-                    console.warn('[VariantHandler] VEP HGVS lookup failed during initial resolution:', vepErr);
+                  if (isAttemptAborted()) {
+                    throw new DOMException('Aborted', 'AbortError');
+                  }
 
-                    const errMsg = vepErr?.message || '';
-                    const missingTxMatch = errMsg.match(
-                      /Could not get a Transcript object for\s+['"]?((?:ENST|NM_|NR_|XM_|XR_|NP_|LRG_)\d+)(?:\.(\d+))?['"]?/i,
-                    );
-                    let versionRetrySuccess = false;
-                    if (missingTxMatch && missingTxMatch[2]) {
-                      const baseAccession = missingTxMatch[1];
-                      const version = missingTxMatch[2];
-                      try {
-                        if (requestSeqRef.current === reqSeq && currentQueryKeyRef.current === queryKey) {
-                          setProgress('Retrying with corrected transcript version...');
-                        }
-                        const retryUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(baseAccession)}:${encodeURIComponent(changeNotation)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
-                        const retryData = await performFetch(retryUrl);
-                        if (Array.isArray(retryData) && retryData.length > 0 && extractHgvsgFromVepRecord(retryData[0])) {
-                          vepData = retryData;
-                          versionWarning = `Transcript version ${baseAccession}.${version} not found. Auto-resolved to latest sequence.`;
-                          enrichmentData.refMismatch = versionWarning;
-                          versionRetrySuccess = true;
-                        }
-                      } catch (retryErr: any) {
-                        if (isAbortError(retryErr) || retryErr?.is429) throw retryErr;
-                        console.warn('[VariantHandler] VEP version retry failed:', retryErr);
-                        const formattedErr = await formatCdnaBoundsError(
-                          retryErr?.message || '',
-                          baseAccession,
-                          changeNotation,
-                          selectedBuild,
+                  let dbRes = initialDbRes;
+                  if (
+                    providerCfg.dbnsfpMode === 'fallback' &&
+                    !gbDetailed.result &&
+                    !gbDetailed.ambiguousCandidates?.length
+                  ) {
+                    dbRes = await runOptionalWith429Retry(
+                      () =>
+                        resolveDbnsfp({
+                          rsId: rawQueryKey,
+                          build: selectedBuild,
+                          config: providerCfg,
                           performFetch,
-                        );
-                        if (formattedErr) throw new Error(formattedErr);
+                        }),
+                      attemptController.signal,
+                    )
+                      .then((res) => {
+                        step0DbnsfpAttempted = true;
+                        return res;
+                      })
+                      .catch((e: any) => {
+                        if (isAbortError(e)) throw e;
+                        step0DbnsfpAttempted = true;
+                        providerStatus.dbnsfp = 'error';
+                        return null;
+                      });
+                    if (isAttemptAborted()) {
+                      throw new DOMException('Aborted', 'AbortError');
+                    }
+                  }
+
+                  const gbRes = gbDetailed.result;
+                  let resolvedKey = '';
+                  if (gbRes) {
+                    if (selectedBuild === 'GRCh38') {
+                      resolvedKey = gbRes.hgvsG;
+                    } else {
+                      const lifted = await liftGrch38ToGrch37Safe(
+                        gbRes.chr,
+                        gbRes.pos,
+                        gbRes.ref,
+                        gbRes.alt,
+                      );
+                      if (lifted.hgvsg) {
+                        resolvedKey = lifted.hgvsg;
+                      } else if (lifted.warning && !enrichmentData.validationWarning) {
+                        enrichmentData.validationWarning = lifted.warning;
                       }
                     }
+                  }
 
-                    if (!versionRetrySuccess) {
-                      const formattedErr = await formatCdnaBoundsError(
-                        errMsg,
+                  const ambiguousCands =
+                    gbDetailed.ambiguousCandidates?.length
+                      ? gbDetailed.ambiguousCandidates
+                      : !resolvedKey && dbRes?.ambiguousCandidates?.length
+                      ? dbRes.ambiguousCandidates
+                      : undefined;
+
+                  if (!resolvedKey && ambiguousCands?.length) {
+                    enrichmentData.ambiguousCandidates = ambiguousCands;
+                    enrichmentData.validationWarning = `Multiple alleles map to ${rawQueryKey} (${ambiguousCands.join(', ')}). Enter explicit coordinates or HGVS alleles to disambiguate.`;
+                    if (gbRsIdConvErr) providerStatus.genebe = 'error';
+                    else providerStatus.genebe = 'skipped';
+                    if (step0DbnsfpAttempted && providerStatus.dbnsfp === 'pending') {
+                      providerStatus.dbnsfp = 'ok';
+                    }
+                    publishProgress();
+                    resolvedCoordCtx = { activeQueryKey: rawQueryKey, genomicMatch: null };
+                    return resolvedCoordCtx;
+                  }
+
+                  if (dbRes && !dbRes.ambiguousCandidates?.length) {
+                    applyDbnsfpFields(dbRes);
+                    if (!resolvedKey && dbRes.hgvsg && !enrichmentData.validationWarning) {
+                      resolvedKey = dbRes.hgvsg;
+                    }
+                  }
+
+                  if (resolvedKey) {
+                    enrichmentData.hgvsg = resolvedKey;
+                    publishProgress();
+                    resolvedCoordCtx = {
+                      activeQueryKey: resolvedKey,
+                      genomicMatch: resolvedKey.match(GENOMIC_KEY_REGEX),
+                      resolvedHgvsg: resolvedKey,
+                    };
+                    return resolvedCoordCtx;
+                  }
+
+                  if (gbRsIdConvErr) {
+                    providerStatus.genebe = 'error';
+                  } else if (!gbRes && !enrichmentData.validationWarning) {
+                    providerStatus.genebe = 'skipped';
+                  }
+
+                  resolvedCoordCtx = { activeQueryKey: rawQueryKey, genomicMatch: null };
+                  return resolvedCoordCtx;
+                }
+
+                if (needsStep0Mapping && targetSymbolOrTx) {
+                  const changeNotation = (activeParsed.codingChange || activeParsed.proteinChange)!;
+                  const hgvsNotation = `${targetSymbolOrTx}:${changeNotation}`;
+
+                  if (isRefSeqInput) {
+                    if (requestSeqRef.current === reqSeq && currentQueryKeyRef.current === queryKey) {
+                      setProgress('Mapping RefSeq coordinates via VariantValidator...');
+                    }
+                    step0VvAttempted = true;
+                    let vvErrObj: any = null;
+                    let gbErrObj: any = null;
+
+                    const vvPromise = resolveVariantValidator(hgvsNotation, selectedBuild, performFetch).catch(
+                      (err: any) => {
+                        if (isAbortError(err) || err?.is429) throw err;
+                        vvErrObj = err;
+                        return null;
+                      },
+                    );
+
+                    const gbConvertPromise =
+                      selectedBuild === 'GRCh38'
+                        ? convertViaGeneBeDetailed(hgvsNotation, performFetch, genebeAuthHeader)
+                            .then((d) => d.result)
+                            .catch((err: any) => {
+                              if (isAbortError(err) || err?.is429) throw err;
+                              gbErrObj = err;
+                              return null;
+                            })
+                        : Promise.resolve(null);
+
+                    const [vvRes, gbConv] = await Promise.all([vvPromise, gbConvertPromise]);
+                    if (isAttemptAborted()) {
+                      throw new DOMException('Aborted', 'AbortError');
+                    }
+
+                    if (vvRes && (vvRes.hgvsg || vvRes.transcript || vvRes.geneSymbol)) {
+                      providerStatus.variantvalidator = 'ok';
+                      if (vvRes.hgvsg) enrichmentData.hgvsg = vvRes.hgvsg;
+                      if (vvRes.geneSymbol) enrichmentData.geneSymbol = vvRes.geneSymbol;
+                      applyTranscriptGroup(2, vvRes.transcript, vvRes.codingChange, vvRes.proteinChange);
+                      if (vvRes.validationWarning) enrichmentData.validationWarning = vvRes.validationWarning;
+                      mergeSource('variantvalidator');
+                    } else if (vvErrObj) {
+                      providerStatus.variantvalidator = 'error';
+                    } else {
+                      providerStatus.variantvalidator = 'skipped';
+                    }
+
+                    const resolvedHgvsg = vvRes?.hgvsg || gbConv?.hgvsG || '';
+                    if (resolvedHgvsg) {
+                      enrichmentData.hgvsg = resolvedHgvsg;
+                      publishProgress();
+                      resolvedCoordCtx = {
+                        activeQueryKey: resolvedHgvsg,
+                        genomicMatch: resolvedHgvsg.match(GENOMIC_KEY_REGEX),
+                        resolvedHgvsg,
+                      };
+                      return resolvedCoordCtx;
+                    }
+
+                    if (vvRes?.validationWarning) {
+                      const formatted = await formatCdnaBoundsError(
+                        vvRes.validationWarning,
                         activeParsed.transcript,
                         changeNotation,
                         selectedBuild,
                         performFetch,
+                        ncbiApiKey,
                       );
-                      if (formattedErr) throw new Error(formattedErr);
-                      throw vepErr;
+                      if (formatted) throw new Error(formatted);
                     }
-                  }
 
-                  if (vepData && vepData.length > 0) {
-                    const genomicActiveKey = extractHgvsgFromVepRecord(vepData[0]);
-                    if (genomicActiveKey) {
-                      enrichmentData.hgvsg = genomicActiveKey;
+                    if (vvErrObj && (selectedBuild === 'GRCh37' || gbErrObj)) {
+                      throw vvErrObj;
                     }
-                    if (Array.isArray(vepData[0].transcript_consequences) && vepData[0].transcript_consequences.length > 0) {
-                      if (applyVepConsequences(vepData, enrichmentData)) {
-                        hasVepConsequences = true;
-                      }
-                      if (
-                        activeParsed.geneSymbol &&
-                        !activeParsed.transcript &&
-                        enrichmentData.transcript &&
-                        requestSeqRef.current === reqSeq &&
-                        currentQueryKeyRef.current === queryKey
-                      ) {
-                        setProgress(`Resolved ${activeParsed.geneSymbol} to MANE Select ${enrichmentData.transcript}`);
-                      }
+                  } else {
+                    // Gene:c., Gene:p., or Ensembl ENST input
+                    if (requestSeqRef.current === reqSeq && currentQueryKeyRef.current === queryKey) {
+                      setProgress(`Mapping ${activeParsed.geneSymbol || targetSymbolOrTx} coordinates via GeneBe...`);
                     }
-                    providerStatus.vep = 'ok';
-                    maybeStartAlfa();
-                    publishProgress();
 
-                    const nextKey = genomicActiveKey || rawQueryKey;
-                    resolvedCoordCtx = {
-                      activeQueryKey: nextKey,
-                      genomicMatch: nextKey.match(GENOMIC_KEY_REGEX),
-                      initialVepData: vepData,
-                    };
-                    return resolvedCoordCtx;
+                    const isProteinQuery = Boolean(!activeParsed.codingChange && activeParsed.proteinChange && activeParsed.geneSymbol);
+                    const dbnsfpAutoMode =
+                      isProteinQuery && (providerCfg.dbnsfpMode === 'auto' || providerCfg.dbnsfpMode === 'custom');
+
+                    let gbConvErr: any = null;
+                    const [gbDetailed, initialDbRes] = await Promise.all([
+                      convertViaGeneBeDetailed(hgvsNotation, performFetch, genebeAuthHeader).catch((e: any) => {
+                        if (isAbortError(e) || e?.is429) throw e;
+                        gbConvErr = e;
+                        return { result: null } as { result: null; ambiguousCandidates?: string[] };
+                      }),
+                      dbnsfpAutoMode
+                        ? runOptionalWith429Retry(
+                            () =>
+                              resolveDbnsfp({
+                                geneProteinQuery: `${activeParsed.geneSymbol}:${activeParsed.proteinChange}`,
+                                build: selectedBuild,
+                                config: providerCfg,
+                                performFetch,
+                              }),
+                            attemptController.signal,
+                          )
+                            .then((res) => {
+                              step0DbnsfpAttempted = true;
+                              return res;
+                            })
+                            .catch((e: any) => {
+                              if (isAbortError(e)) throw e;
+                              step0DbnsfpAttempted = true;
+                              providerStatus.dbnsfp = 'error';
+                              return null;
+                            })
+                        : Promise.resolve(null),
+                    ]);
+
+                    if (isAttemptAborted()) {
+                      throw new DOMException('Aborted', 'AbortError');
+                    }
+
+                    let dbRes = initialDbRes;
+                    if (
+                      isProteinQuery &&
+                      providerCfg.dbnsfpMode === 'fallback' &&
+                      !gbDetailed.result &&
+                      !gbDetailed.ambiguousCandidates?.length
+                    ) {
+                      dbRes = await runOptionalWith429Retry(
+                        () =>
+                          resolveDbnsfp({
+                            geneProteinQuery: `${activeParsed.geneSymbol}:${activeParsed.proteinChange}`,
+                            build: selectedBuild,
+                            config: providerCfg,
+                            performFetch,
+                          }),
+                        attemptController.signal,
+                      )
+                        .then((res) => {
+                          step0DbnsfpAttempted = true;
+                          return res;
+                        })
+                        .catch((e: any) => {
+                          if (isAbortError(e)) throw e;
+                          step0DbnsfpAttempted = true;
+                          providerStatus.dbnsfp = 'error';
+                          return null;
+                        });
+                      if (isAttemptAborted()) {
+                        throw new DOMException('Aborted', 'AbortError');
+                      }
+                    }
+
+                    const gbConv = gbDetailed.result;
+                    let resolvedHgvsg = '';
+                    if (gbConv) {
+                      if (gbConv.normalizedInput && gbConv.normalizedInput.includes(':')) {
+                        const [normTx, normChange] = gbConv.normalizedInput.split(':');
+                        applyTranscriptGroup(1, normTx, normChange, undefined);
+                      }
+
+                      if (selectedBuild === 'GRCh38') {
+                        resolvedHgvsg = gbConv.hgvsG;
+                      } else {
+                        if (gbConv.normalizedInput && REFSEQ_TRANSCRIPT_PREFIX_REGEX.test(gbConv.normalizedInput)) {
+                          step0VvAttempted = true;
+                          let vv37Err: any = null;
+                          const vv37 = await resolveVariantValidator(
+                            gbConv.normalizedInput,
+                            'GRCh37',
+                            performFetch,
+                          ).catch((e: any) => {
+                            if (isAbortError(e) || e?.is429) throw e;
+                            vv37Err = e;
+                            return null;
+                          });
+                          if (vv37?.hgvsg) {
+                            providerStatus.variantvalidator = 'ok';
+                            if (vv37.geneSymbol) enrichmentData.geneSymbol = vv37.geneSymbol;
+                            applyTranscriptGroup(2, vv37.transcript, vv37.codingChange, vv37.proteinChange);
+                            mergeSource('variantvalidator');
+                            resolvedHgvsg = vv37.hgvsg;
+                          } else {
+                            providerStatus.variantvalidator = vv37Err ? 'error' : 'skipped';
+                          }
+                        }
+                        if (!resolvedHgvsg) {
+                          const lifted = await liftGrch38ToGrch37Safe(
+                            gbConv.chr,
+                            gbConv.pos,
+                            gbConv.ref,
+                            gbConv.alt,
+                          );
+                          if (lifted.hgvsg) {
+                            resolvedHgvsg = lifted.hgvsg;
+                          } else if (lifted.warning && !enrichmentData.validationWarning) {
+                            enrichmentData.validationWarning = lifted.warning;
+                          }
+                        }
+                      }
+                    }
+
+                    const ambiguousCands =
+                      gbDetailed.ambiguousCandidates?.length
+                        ? gbDetailed.ambiguousCandidates
+                        : !resolvedHgvsg && dbRes?.ambiguousCandidates?.length
+                        ? dbRes.ambiguousCandidates
+                        : undefined;
+
+                    if (!resolvedHgvsg && ambiguousCands?.length) {
+                      enrichmentData.ambiguousCandidates = ambiguousCands;
+                      enrichmentData.validationWarning = `Multiple variants map to ${hgvsNotation} (${ambiguousCands.join(', ')}). Enter explicit genomic coordinates or cDNA alleles to disambiguate.`;
+                      if (gbConvErr) providerStatus.genebe = 'error';
+                      else providerStatus.genebe = 'skipped';
+                      if (step0DbnsfpAttempted && providerStatus.dbnsfp === 'pending') {
+                        providerStatus.dbnsfp = 'ok';
+                      }
+                      publishProgress();
+                      resolvedCoordCtx = { activeQueryKey: rawQueryKey, genomicMatch: null };
+                      return resolvedCoordCtx;
+                    }
+
+                    if (dbRes && !dbRes.ambiguousCandidates?.length) {
+                      applyDbnsfpFields(dbRes);
+                      if (!resolvedHgvsg && dbRes.hgvsg && !enrichmentData.validationWarning) {
+                        resolvedHgvsg = dbRes.hgvsg;
+                      }
+                    }
+
+                    if (resolvedHgvsg) {
+                      enrichmentData.hgvsg = resolvedHgvsg;
+                      publishProgress();
+                      resolvedCoordCtx = {
+                        activeQueryKey: resolvedHgvsg,
+                        genomicMatch: resolvedHgvsg.match(GENOMIC_KEY_REGEX),
+                        resolvedHgvsg,
+                      };
+                      return resolvedCoordCtx;
+                    }
+
+                    if (gbConvErr && !dbRes?.hgvsg) {
+                      throw gbConvErr;
+                    }
                   }
                 }
 
@@ -816,7 +1212,7 @@ export function useVariantEnrichment(
               })();
               coordReadyPromise.catch(() => {});
 
-              // ── Task 1: Reference Allele Validation (only user-supplied genomic alleles, non-blocking) ──
+              // ── Task 1: UCSC Reference Allele Validation (user-supplied genomic coords) ──
               const refValidateTask = (async () => {
                 if (refValidated || !initialGenomicMatch) return;
                 const ref = initialGenomicMatch[4];
@@ -841,272 +1237,386 @@ export function useVariantEnrichment(
                 }
               })();
 
-              // ── Task 2: MyVariant.info (native ?assembly=hg38|hg19, direct /v1/query for rsID) ──
-              const myVariantTask = (async () => {
-                if (providerStatus.myvariant === 'ok' || providerStatus.myvariant === 'skipped') return;
-                let mvData: any;
-                let mvQueryKey = rawQueryKey;
-                let mvHadError = false;
-
-                if (isRsIdInput) {
-                  const rsQuery = `dbsnp.rsid:${rawQueryKey.toLowerCase()}`;
-                  const queryUrl = `https://myvariant.info/v1/query?q=${encodeURIComponent(rsQuery)}&assembly=${mvAssembly}&fields=${FIELDS}&size=1`;
-                  try {
-                    mvData = await performFetch(queryUrl);
-                  } catch (mvErr: any) {
-                    if (isAbortError(mvErr) || mvErr?.is429) throw mvErr;
-                    console.warn('[VariantHandler] MyVariant rsID query failed:', mvErr);
-                    mvHadError = true;
-                    mvData = { notfound: true };
+              // ── Task 2: GeneBe (/v1/variant) Annotation & ACMG Criteria ──
+              const genebeTask = (async () => {
+                if (providerStatus.genebe === 'ok' || providerStatus.genebe === 'skipped') return;
+                const gm =
+                  initialGenomicMatch && !needsStructuralUcsc
+                    ? initialGenomicMatch
+                    : (await coordReadyPromise).genomicMatch;
+                if (!gm || !hasRealAllele(gm[4]) || !hasRealAllele(gm[5])) {
+                  if (providerStatus.genebe !== 'error') {
+                    providerStatus.genebe = 'skipped';
                   }
-                } else {
-                  const ctx = await coordReadyPromise;
-                  mvQueryKey = ctx.activeQueryKey;
-                  const directUrl = `${API_BASE}/${encodeURIComponent(mvQueryKey)}?assembly=${mvAssembly}&fields=${FIELDS}`;
-                  let directFailed = false;
-                  try {
-                    mvData = await performFetch(directUrl);
-                  } catch (mvErr: any) {
-                    if (isAbortError(mvErr) || mvErr?.is429) throw mvErr;
-                    console.warn('[VariantHandler] MyVariant direct ID lookup failed:', mvErr);
-                    directFailed = true;
-                    mvData = { notfound: true };
-                  }
-
-                  if (
-                    (!mvData || mvData.notfound || mvData.error) &&
-                    ctx.genomicMatch &&
-                    hasRealAllele(ctx.genomicMatch[4]) &&
-                    hasRealAllele(ctx.genomicMatch[5])
-                  ) {
-                    const chrom = ctx.genomicMatch[1];
-                    const pos = ctx.genomicMatch[2];
-                    const ref = ctx.genomicMatch[4] || '';
-                    const alt = ctx.genomicMatch[5] || '';
-                    const q = `chrom:${chrom} AND (pos:${pos} OR clinvar.hg38.start:${pos} OR hg38.start:${pos} OR clinvar.hg19.start:${pos} OR hg19.start:${pos}) AND (ref:"${ref}" OR clinvar.ref:"${ref}") AND (alt:"${alt}" OR clinvar.alt:"${alt}")`;
-                    const fallbackUrl = `https://myvariant.info/v1/query?q=${encodeURIComponent(q)}&assembly=${mvAssembly}&fields=${FIELDS}&size=1`;
-                    try {
-                      const fallbackData = await performFetch(fallbackUrl);
-                      if (fallbackData && Array.isArray(fallbackData.hits) && fallbackData.hits.length > 0) {
-                        mvData = fallbackData.hits[0];
-                        directFailed = false;
-                      }
-                    } catch (err: any) {
-                      if (isAbortError(err) || err?.is429) throw err;
-                      console.warn('[VariantHandler] Fallback genomic search query failed:', err);
-                      mvHadError = true;
-                    }
-                  }
-                  if (directFailed) {
-                    mvHadError = true;
-                  }
-                }
-
-                if (mvData && Array.isArray(mvData.hits)) {
-                  mvData = mvData.hits.length > 0 ? mvData.hits[0] : { notfound: true };
-                }
-
-                if (isAttemptAborted()) return;
-
-                const mvParsed = parseApiResponse(mvData, mvQueryKey, mvAssembly);
-                if (mvParsed.source === 'myvariant') {
-                  mergeSource('myvariant');
-                }
-
-                if (mvParsed.rsId && !enrichmentData.rsId) enrichmentData.rsId = mvParsed.rsId;
-                if (mvParsed.gnomadAf !== undefined) enrichmentData.gnomadAf = mvParsed.gnomadAf;
-                if (mvParsed.gnomadAc !== undefined) enrichmentData.gnomadAc = mvParsed.gnomadAc;
-                if (mvParsed.gnomadAn !== undefined) enrichmentData.gnomadAn = mvParsed.gnomadAn;
-                if (mvParsed.gnomadVersion) enrichmentData.gnomadVersion = mvParsed.gnomadVersion;
-                if (mvParsed.caddPhred !== undefined) enrichmentData.caddPhred = mvParsed.caddPhred;
-                if (mvParsed.revelScore !== undefined) enrichmentData.revelScore = mvParsed.revelScore;
-                if (mvParsed.amScore !== undefined) enrichmentData.amScore = mvParsed.amScore;
-                if (mvParsed.amPred !== undefined) enrichmentData.amPred = mvParsed.amPred;
-
-                if (!hasAuthoritativeClinVar) {
-                  if (mvParsed.clinvarSignificance) {
-                    enrichmentData.clinvarSignificance = mvParsed.clinvarSignificance;
-                  }
-                  if (mvParsed.clinvarReview) {
-                    enrichmentData.clinvarReview = mvParsed.clinvarReview;
-                  }
-                }
-
-                if (!hasVepConsequences) {
-                  if (mvParsed.geneSymbol && !enrichmentData.geneSymbol) {
-                    enrichmentData.geneSymbol = mvParsed.geneSymbol;
-                  }
-                  if (
-                    mvParsed.transcript &&
-                    (!enrichmentData.transcript || !/\.\d+$/.test(enrichmentData.transcript))
-                  ) {
-                    enrichmentData.transcript = mvParsed.transcript;
-                  }
-                  if (mvParsed.codingChange && !enrichmentData.codingChange) {
-                    enrichmentData.codingChange = mvParsed.codingChange;
-                  }
-                  if (mvParsed.proteinChange && !enrichmentData.proteinChange) {
-                    enrichmentData.proteinChange = mvParsed.proteinChange;
-                  }
-                } else {
-                  if (mvParsed.geneSymbol && !enrichmentData.geneSymbol) {
-                    enrichmentData.geneSymbol = mvParsed.geneSymbol;
-                  }
-                  if (mvParsed.codingChange && !enrichmentData.codingChange) {
-                    enrichmentData.codingChange = mvParsed.codingChange;
-                  }
-                }
-
-                if (!enrichmentData.hgvsg) {
-                  if (typeof mvData?._id === 'string' && /^chr[^:]+:g\./i.test(mvData._id)) {
-                    enrichmentData.hgvsg = mvData._id;
-                  } else if (mvParsed.hgvsg) {
-                    enrichmentData.hgvsg = mvParsed.hgvsg;
-                  }
-                }
-
-                providerStatus.myvariant = mvHadError ? 'error' : 'ok';
-                maybeStartAlfa();
-                publishProgress();
-              })();
-
-              // ── Task 3: Ensembl VEP Region Consequences (skipped if Step 0 already returned them) ──
-              const vepRegionTask = (async () => {
-                if (providerStatus.vep === 'ok' || providerStatus.vep === 'skipped') return;
-                // Step 0 already ran /vep/homo_sapiens/hgvs/ and applied consequences; no duplicate region call
-                if (needsStep0Vep) {
-                  await coordReadyPromise;
-                  providerStatus.vep = 'ok';
-                  return;
-                }
-
-                let gm = initialGenomicMatch;
-                if (!gm && isRsIdInput) {
-                  await myVariantTask;
-                  if (enrichmentData.hgvsg) {
-                    gm = enrichmentData.hgvsg.match(GENOMIC_KEY_REGEX);
-                  }
-                }
-                if (!gm) {
-                  providerStatus.vep = 'skipped';
                   publishProgress();
                   return;
                 }
-
-                const chrom = gm[1];
-                const pos = gm[2];
-                const endPos = gm[3] || pos;
-                const alt = gm[5] || '';
-                const changeType = gm[6]?.toLowerCase();
-                const changeSeq = gm[7] || '';
-
-                let vepAlt = alt.startsWith('>') ? alt.slice(1) : alt;
-                if (changeType === 'del') vepAlt = '-';
-                else if (changeType === 'ins' || changeType === 'delins') vepAlt = changeSeq || 'N';
-                else if (changeType === 'dup') vepAlt = 'duplication';
-                else if (changeType === 'inv') vepAlt = 'inversion';
-
-                if (!vepAlt) {
-                  providerStatus.vep = 'skipped';
-                  publishProgress();
-                  return;
-                }
-
-                const serverBase =
-                  selectedBuild === 'GRCh37' ? 'https://grch37.rest.ensembl.org' : 'https://rest.ensembl.org';
-                const vepUrl = `${serverBase}/vep/homo_sapiens/region/${chrom}:${pos}-${endPos}:1/${vepAlt}?content-type=application/json&hgvs=1&mane=1`;
 
                 try {
-                  const vepData = await performFetch(vepUrl);
+                  const gbRes = await resolveGeneBeVariant(
+                    gm[1],
+                    gm[2],
+                    gm[4],
+                    gm[5],
+                    selectedBuild,
+                    performFetch,
+                    genebeAuthHeader,
+                  );
                   if (isAttemptAborted()) return;
-                  if (Array.isArray(vepData) && vepData.length > 0) {
-                    if (applyVepConsequences(vepData, enrichmentData, changeType)) {
-                      hasVepConsequences = true;
-                    }
+
+                  let contributed = false;
+                  if (gbRes.rsId && !enrichmentData.rsId) {
+                    enrichmentData.rsId = gbRes.rsId;
+                    contributed = true;
                   }
-                  providerStatus.vep = 'ok';
-                  maybeStartAlfa();
+                  if (gbRes.geneSymbol && !enrichmentData.geneSymbol) {
+                    enrichmentData.geneSymbol = gbRes.geneSymbol;
+                    contributed = true;
+                  }
+                  if (applyTranscriptGroup(1, gbRes.transcript, gbRes.codingChange, gbRes.proteinChange)) {
+                    contributed = true;
+                  }
+                  if (gbRes.gnomadAf !== undefined) {
+                    enrichmentData.gnomadAf = gbRes.gnomadAf;
+                    if (gbRes.gnomadAc !== undefined) enrichmentData.gnomadAc = gbRes.gnomadAc;
+                    if (gbRes.gnomadAn !== undefined) enrichmentData.gnomadAn = gbRes.gnomadAn;
+                    if (gbRes.gnomadVersion) enrichmentData.gnomadVersion = gbRes.gnomadVersion;
+                    contributed = true;
+                  }
+                  if (gbRes.revelScore !== undefined) {
+                    enrichmentData.revelScore = gbRes.revelScore;
+                    contributed = true;
+                  }
+                  if (gbRes.amScore !== undefined) {
+                    enrichmentData.amScore = gbRes.amScore;
+                    contributed = true;
+                  }
+                  if (gbRes.amPred) enrichmentData.amPred = gbRes.amPred;
+                  if (gbRes.bayesDelScore !== undefined) {
+                    enrichmentData.bayesDelScore = gbRes.bayesDelScore;
+                    contributed = true;
+                  }
+                  if (gbRes.bayesDelPred) enrichmentData.bayesDelPred = gbRes.bayesDelPred;
+                  if (gbRes.spliceAiScore !== undefined) {
+                    enrichmentData.spliceAiScore = gbRes.spliceAiScore;
+                    contributed = true;
+                  }
+                  if (gbRes.spliceAiPred) enrichmentData.spliceAiPred = gbRes.spliceAiPred;
+                  if (gbRes.acmgClassification) {
+                    enrichmentData.acmgClassification = gbRes.acmgClassification;
+                    contributed = true;
+                  }
+                  if (gbRes.acmgCriteria) enrichmentData.acmgCriteria = gbRes.acmgCriteria;
+
+                  if (!hasAuthoritativeClinVar && gbRes.clinvarSignificance) {
+                    enrichmentData.clinvarSignificance = gbRes.clinvarSignificance;
+                    enrichmentData.clinvarSource = 'genebe';
+                    if (gbRes.clinvarReview) enrichmentData.clinvarReview = gbRes.clinvarReview;
+                    contributed = true;
+                  }
+
+                  if (contributed) mergeSource('genebe');
+                  providerStatus.genebe = 'ok';
                   publishProgress();
-                } catch (e: any) {
-                  if (isAbortError(e) || e?.is429) throw e;
-                  console.warn('[VariantHandler] Ensembl VEP query failed:', e);
-                  providerStatus.vep = 'error';
+                } catch (gbErr: any) {
+                  if (isAbortError(gbErr) || gbErr?.is429) throw gbErr;
+                  console.warn('[VariantHandler] GeneBe /v1/variant failed:', gbErr);
+                  providerStatus.genebe = 'error';
                   publishProgress();
                 }
               })();
 
-              // ── Task 4: UCSC gnomAD v4.1 (GRCh38 only; fires at t=0 for genomic SNVs) ──
-              const gnomadTask = (async () => {
-                if (
-                  selectedBuild !== 'GRCh38' ||
-                  providerStatus.gnomadV4 === 'ok' ||
-                  providerStatus.gnomadV4 === 'skipped'
-                ) {
+              // ── Task 3: VariantValidator Concurrent Annotation (skipped if Step 0 already ran it) ──
+              const vvTask = (async () => {
+                if (step0VvAttempted || providerStatus.variantvalidator === 'ok' || providerStatus.variantvalidator === 'skipped') {
+                  await coordReadyPromise;
                   return;
                 }
+                const gm =
+                  initialGenomicMatch && !needsStructuralUcsc
+                    ? initialGenomicMatch
+                    : (await coordReadyPromise).genomicMatch;
+                if (isAttemptAborted()) return;
 
-                let hgvsForGnomad = '';
-                if (initialGenomicMatch && hasRealAllele(initialGenomicMatch[4]) && hasRealAllele(initialGenomicMatch[5])) {
-                  hgvsForGnomad = rawQueryKey;
-                } else {
-                  const ctx = await coordReadyPromise;
-                  if (ctx.activeQueryKey.includes(':g.')) {
-                    hgvsForGnomad = ctx.activeQueryKey;
-                  } else if (isRsIdInput) {
-                    await myVariantTask;
-                    hgvsForGnomad = enrichmentData.hgvsg || '';
+                if (!gm || !hasRealAllele(gm[4]) || !hasRealAllele(gm[5])) {
+                  if (providerStatus.variantvalidator !== 'error') {
+                    providerStatus.variantvalidator = 'skipped';
                   }
-                }
-
-                if (!hgvsForGnomad || !/^chr([^:]+):g\.(\d+)[A-Z]+>[A-Z]+$/i.test(hgvsForGnomad)) {
-                  providerStatus.gnomadV4 = 'skipped';
                   publishProgress();
                   return;
                 }
 
+                const vvQuery =
+                  activeParsed.transcript && activeParsed.codingChange
+                    ? `${activeParsed.transcript}:${activeParsed.codingChange}`
+                    : `${gm[1]}-${gm[2]}-${gm[4]}-${gm[5]}`;
+                try {
+                  const vvRes = await resolveVariantValidator(vvQuery, selectedBuild, performFetch);
+                  if (isAttemptAborted()) return;
+                  let contributed = false;
+                  if (vvRes.geneSymbol && !enrichmentData.geneSymbol) {
+                    enrichmentData.geneSymbol = vvRes.geneSymbol;
+                    contributed = true;
+                  }
+                  if (applyTranscriptGroup(2, vvRes.transcript, vvRes.codingChange, vvRes.proteinChange)) {
+                    contributed = true;
+                  }
+                  if (vvRes.hgvsg && !enrichmentData.hgvsg) {
+                    enrichmentData.hgvsg = vvRes.hgvsg;
+                    contributed = true;
+                  }
+                  if (contributed) mergeSource('variantvalidator');
+                  providerStatus.variantvalidator = 'ok';
+                  publishProgress();
+                } catch (vvErr: any) {
+                  if (isAbortError(vvErr) || vvErr?.is429) throw vvErr;
+                  console.warn('[VariantHandler] VariantValidator lookup failed:', vvErr);
+                  providerStatus.variantvalidator = 'error';
+                  publishProgress();
+                }
+              })();
+
+              // ── Task 4: EMBL-EBI ProtVar (1-bp SNVs -> UniProt canonical accession & fallback p.) ──
+              const protvarTask = (async () => {
+                if (providerStatus.protvar === 'ok' || providerStatus.protvar === 'skipped') return;
+                const gm =
+                  initialGenomicMatch && !needsStructuralUcsc
+                    ? initialGenomicMatch
+                    : (await coordReadyPromise).genomicMatch;
+                if (
+                  !gm ||
+                  !hasRealAllele(gm[4]) ||
+                  !hasRealAllele(gm[5]) ||
+                  gm[4].length !== 1 ||
+                  gm[5].length !== 1 ||
+                  !CONCRETEDNA_SNV_REGEX.test(gm[4]) ||
+                  !CONCRETEDNA_SNV_REGEX.test(gm[5])
+                ) {
+                  providerStatus.protvar = 'skipped';
+                  publishProgress();
+                  return;
+                }
+
+                try {
+                  const pvRes = await runOptionalWith429Retry(
+                    () => resolveProtVar(gm[1], gm[2], gm[4], gm[5], selectedBuild, performFetch),
+                    attemptController.signal,
+                  );
+                  if (isAttemptAborted()) return;
+                  let contributed = false;
+                  if (pvRes.uniprotAccession && !enrichmentData.uniprotAccession) {
+                    enrichmentData.uniprotAccession = pvRes.uniprotAccession;
+                    contributed = true;
+                  }
+                  if (pvRes.geneSymbol && !enrichmentData.geneSymbol) {
+                    enrichmentData.geneSymbol = pvRes.geneSymbol;
+                    contributed = true;
+                  }
+                  if (
+                    pvRes.proteinChange &&
+                    transcriptGroupRank === 0 &&
+                    !userHasProtein &&
+                    !enrichmentData.proteinChange
+                  ) {
+                    enrichmentData.proteinChange = pvRes.proteinChange;
+                    enrichmentData.proteinNote = pvRes.uniprotAccession
+                      ? `UniProt ${pvRes.uniprotAccession} isoform`
+                      : 'UniProt canonical isoform';
+                    contributed = true;
+                  }
+                  if (contributed) mergeSource('protvar');
+                  providerStatus.protvar = 'ok';
+                  publishProgress();
+                } catch (pvErr: any) {
+                  if (isAbortError(pvErr)) throw pvErr;
+                  console.warn('[VariantHandler] ProtVar lookup failed:', pvErr);
+                  providerStatus.protvar = 'error';
+                  publishProgress();
+                }
+              })();
+
+              // ── Task 5: UCSC gnomAD v4.1 (GRCh38) + UCSC CADD v1.7 (GRCh38 & GRCh37) ──
+              const gnomadAndCaddTask = (async () => {
+                const gm =
+                  initialGenomicMatch && !needsStructuralUcsc
+                    ? initialGenomicMatch
+                    : (await coordReadyPromise).genomicMatch;
+                const canQuerySnv = Boolean(
+                  gm &&
+                    hasRealAllele(gm[4]) &&
+                    hasRealAllele(gm[5]) &&
+                    gm[4].length === 1 &&
+                    gm[5].length === 1 &&
+                    CONCRETEDNA_SNV_REGEX.test(gm[4]) &&
+                    CONCRETEDNA_SNV_REGEX.test(gm[5]),
+                );
+
+                if (!gm || !canQuerySnv) {
+                  if (providerStatus.gnomadV4 !== 'ok') {
+                    providerStatus.gnomadV4 = 'skipped';
+                  }
+                  publishProgress();
+                  return;
+                }
+
+                const hgvsForUcsc = `chr${gm[1]}:g.${gm[2]}${gm[4]}>${gm[5]}`;
+
                 let gnomadHadError = false;
-                const trackedGnomadFetch = async (url: string) => {
+                const trackedGnomadFetch: PerformFetch = async (url, opts) => {
                   try {
-                    return await performFetch(url);
+                    return await performFetch(url, opts);
                   } catch (err: any) {
                     if (!isAbortError(err) && !err?.is429) gnomadHadError = true;
                     throw err;
                   }
                 };
 
-                try {
-                  const gnomadV4Res = await resolveGnomadV4(hgvsForGnomad, trackedGnomadFetch);
-                  if (isAttemptAborted()) return;
+                const runV4 =
+                  selectedBuild === 'GRCh38' &&
+                  providerStatus.gnomadV4 !== 'ok' &&
+                  providerStatus.gnomadV4 !== 'skipped'
+                    ? runOptionalWith429Retry(
+                        () => resolveGnomadV4(hgvsForUcsc, trackedGnomadFetch),
+                        attemptController.signal,
+                      ).catch((e: any) => {
+                        if (isAbortError(e)) throw e;
+                        gnomadHadError = true;
+                        return {};
+                      })
+                    : Promise.resolve(null);
 
-                  if (gnomadV4Res.gnomadV4ExomeAf !== undefined) {
-                    enrichmentData.gnomadV4ExomeAf = gnomadV4Res.gnomadV4ExomeAf;
-                  }
-                  if (gnomadV4Res.gnomadV4ExomeAc !== undefined) {
-                    enrichmentData.gnomadV4ExomeAc = gnomadV4Res.gnomadV4ExomeAc;
-                  }
-                  if (gnomadV4Res.gnomadV4ExomeAn !== undefined) {
-                    enrichmentData.gnomadV4ExomeAn = gnomadV4Res.gnomadV4ExomeAn;
-                  }
-                  if (gnomadV4Res.gnomadV4GenomeAf !== undefined) {
-                    enrichmentData.gnomadV4GenomeAf = gnomadV4Res.gnomadV4GenomeAf;
-                  }
-                  if (gnomadV4Res.gnomadV4GenomeAc !== undefined) {
-                    enrichmentData.gnomadV4GenomeAc = gnomadV4Res.gnomadV4GenomeAc;
-                  }
-                  if (gnomadV4Res.gnomadV4GenomeAn !== undefined) {
-                    enrichmentData.gnomadV4GenomeAn = gnomadV4Res.gnomadV4GenomeAn;
-                  }
+                const runCadd = runOptionalWith429Retry(
+                  () => resolveUcscCadd17(gm[1], gm[2], gm[4], gm[5], selectedBuild, performFetch),
+                  attemptController.signal,
+                ).catch((e: any) => {
+                  if (isAbortError(e)) throw e;
+                  return undefined;
+                });
+
+                const [gnomadV4Res, caddScore] = await Promise.all([runV4, runCadd]);
+                if (isAttemptAborted()) return;
+
+                if (typeof caddScore === 'number' && Number.isFinite(caddScore)) {
+                  enrichmentData.caddPhred = caddScore;
+                }
+                if (gnomadV4Res) {
+                  if (gnomadV4Res.gnomadV4ExomeAf !== undefined) enrichmentData.gnomadV4ExomeAf = gnomadV4Res.gnomadV4ExomeAf;
+                  if (gnomadV4Res.gnomadV4ExomeAc !== undefined) enrichmentData.gnomadV4ExomeAc = gnomadV4Res.gnomadV4ExomeAc;
+                  if (gnomadV4Res.gnomadV4ExomeAn !== undefined) enrichmentData.gnomadV4ExomeAn = gnomadV4Res.gnomadV4ExomeAn;
+                  if (gnomadV4Res.gnomadV4GenomeAf !== undefined) enrichmentData.gnomadV4GenomeAf = gnomadV4Res.gnomadV4GenomeAf;
+                  if (gnomadV4Res.gnomadV4GenomeAc !== undefined) enrichmentData.gnomadV4GenomeAc = gnomadV4Res.gnomadV4GenomeAc;
+                  if (gnomadV4Res.gnomadV4GenomeAn !== undefined) enrichmentData.gnomadV4GenomeAn = gnomadV4Res.gnomadV4GenomeAn;
                   providerStatus.gnomadV4 = gnomadHadError ? 'error' : 'ok';
+                }
+                publishProgress();
+              })();
+
+              // ── Task 6: All of Us Research Program (CDR v8 on GRCh38) ──
+              const allOfUsTask = (async () => {
+                if (
+                  selectedBuild !== 'GRCh38' ||
+                  providerStatus.allOfUs === 'ok' ||
+                  providerStatus.allOfUs === 'skipped'
+                ) {
+                  return;
+                }
+                const gm =
+                  initialGenomicMatch && !needsStructuralUcsc
+                    ? initialGenomicMatch
+                    : (await coordReadyPromise).genomicMatch;
+                if (!gm || !hasRealAllele(gm[4]) || !hasRealAllele(gm[5])) {
+                  providerStatus.allOfUs = 'skipped';
                   publishProgress();
-                } catch (e: any) {
-                  if (isAbortError(e) || e?.is429) throw e;
-                  console.warn('[VariantHandler] UCSC gnomAD v4 query failed:', e);
-                  providerStatus.gnomadV4 = 'error';
+                  return;
+                }
+
+                try {
+                  const aouRes = await runOptionalWith429Retry(
+                    () => resolveAllOfUs(gm[1], gm[2], gm[4], gm[5], performFetch),
+                    attemptController.signal,
+                  );
+                  if (isAttemptAborted()) return;
+                  if (aouRes.allOfUsAf !== undefined) {
+                    enrichmentData.allOfUsAf = aouRes.allOfUsAf;
+                    if (aouRes.allOfUsAc !== undefined) enrichmentData.allOfUsAc = aouRes.allOfUsAc;
+                    if (aouRes.allOfUsAn !== undefined) enrichmentData.allOfUsAn = aouRes.allOfUsAn;
+                    enrichmentData.allOfUsSource = 'cdr-v8';
+                  }
+                  providerStatus.allOfUs = 'ok';
+                  publishProgress();
+                } catch (aouErr: any) {
+                  if (isAbortError(aouErr)) throw aouErr;
+                  console.warn('[VariantHandler] All of Us fetch failed:', aouErr);
+                  providerStatus.allOfUs = 'error';
                   publishProgress();
                 }
               })();
 
-              // ── Task 5: ClinVar E-utilities Direct (starts at t=0; exact coords beat rsID) ──
+              // ── Task 7: dbNSFP v5.4c (CDN /data/variant + per-user modes & custom self-hosted URL) ──
+              const dbnsfpTask = (async () => {
+                if (
+                  step0DbnsfpAttempted ||
+                  providerCfg.dbnsfpMode === 'off' ||
+                  providerStatus.dbnsfp === 'ok' ||
+                  providerStatus.dbnsfp === 'skipped'
+                ) {
+                  await coordReadyPromise;
+                  return;
+                }
+
+                if (providerCfg.dbnsfpMode === 'fallback') {
+                  await Promise.allSettled([coordReadyPromise, genebeTask, allOfUsTask]);
+                  if (isAttemptAborted()) return;
+                  const alreadySatisfied =
+                    enrichmentData.revelScore !== undefined &&
+                    enrichmentData.amScore !== undefined &&
+                    Boolean(enrichmentData.rsId) &&
+                    (selectedBuild === 'GRCh38' || enrichmentData.allOfUsAf !== undefined);
+                  if (alreadySatisfied) {
+                    providerStatus.dbnsfp = 'skipped';
+                    publishProgress();
+                    return;
+                  }
+                }
+
+                const gm =
+                  initialGenomicMatch && !needsStructuralUcsc
+                    ? initialGenomicMatch
+                    : (await coordReadyPromise).genomicMatch;
+                if (!gm || !hasRealAllele(gm[4]) || !hasRealAllele(gm[5])) {
+                  if (providerStatus.dbnsfp !== 'error') {
+                    providerStatus.dbnsfp = 'skipped';
+                  }
+                  publishProgress();
+                  return;
+                }
+
+                try {
+                  const dbRes = await runOptionalWith429Retry(
+                    () =>
+                      resolveDbnsfp({
+                        chrom: gm[1],
+                        pos: gm[2],
+                        ref: gm[4],
+                        alt: gm[5],
+                        build: selectedBuild,
+                        config: providerCfg,
+                        performFetch,
+                      }),
+                    attemptController.signal,
+                  );
+                  if (isAttemptAborted()) return;
+                  applyDbnsfpFields(dbRes);
+                  publishProgress();
+                } catch (dbErr: any) {
+                  if (isAbortError(dbErr)) throw dbErr;
+                  console.warn('[VariantHandler] dbNSFP query failed:', dbErr);
+                  providerStatus.dbnsfp = 'error';
+                  publishProgress();
+                }
+              })();
+
+              // ── Task 8: ClinVar E-utilities Direct (starts at t=0; exact coords beat rsID) ──
               const initialClinvarQuery =
                 activeParsed.transcript && (activeParsed.codingChange || activeParsed.proteinChange)
                   ? `${activeParsed.transcript}:${activeParsed.codingChange || activeParsed.proteinChange}`
@@ -1122,6 +1632,7 @@ export function useVariantEnrichment(
                       performFetch,
                       build: selectedBuild,
                       throwOnError: true,
+                      ncbiApiKey,
                     }).catch((e: any): ClinVarDirectResult => {
                       if (isAbortError(e) || e?.is429) throw e;
                       initialClinvarHadError = true;
@@ -1146,7 +1657,7 @@ export function useVariantEnrichment(
                   if (isAttemptAborted()) return;
 
                   if (!clinvarDirect.clinvarSignificance && !clinvarDirect.foundUnclassified) {
-                    await Promise.allSettled([coordReadyPromise, myVariantTask, vepRegionTask]);
+                    await Promise.allSettled([coordReadyPromise, genebeTask, vvTask]);
                     if (isAttemptAborted()) return;
 
                     const hgvsForClinVar =
@@ -1172,15 +1683,14 @@ export function useVariantEnrichment(
                           performFetch,
                           build: selectedBuild,
                           throwOnError: true,
+                          ncbiApiKey,
                         });
                         if (isAttemptAborted()) return;
                         if (
                           fallbackRes.clinvarSignificance ||
-                          fallbackRes.foundUnclassified
+                          fallbackRes.foundUnclassified ||
+                          fallbackRes.rsId
                         ) {
-                          clinvarHadError = false;
-                          clinvarDirect = fallbackRes;
-                        } else if (fallbackRes.rsId) {
                           clinvarHadError = false;
                           clinvarDirect = fallbackRes;
                         }
@@ -1194,50 +1704,44 @@ export function useVariantEnrichment(
 
                   if (clinvarDirect.clinvarSignificance || clinvarDirect.foundUnclassified) {
                     hasAuthoritativeClinVar = true;
-                    // Assign unconditionally so an unclassified live ClinVar record clears stale MyVariant RCVs
+                    // Assign unconditionally so an unclassified live ClinVar record clears stale fallback values
                     enrichmentData.clinvarSignificance = clinvarDirect.clinvarSignificance;
                     enrichmentData.clinvarReview = clinvarDirect.clinvarReview;
+                    enrichmentData.clinvarSource = clinvarDirect.clinvarSignificance ? 'clinvar' : undefined;
                   }
-                  if (clinvarDirect.rcvAccession) {
-                    enrichmentData.rcvAccession = clinvarDirect.rcvAccession;
+                  if (clinvarDirect.rcvAccession) enrichmentData.rcvAccession = clinvarDirect.rcvAccession;
+                  if (clinvarDirect.clinvarVariationId) enrichmentData.clinvarVariationId = clinvarDirect.clinvarVariationId;
+                  if (clinvarDirect.vcvAccession) enrichmentData.vcvAccession = clinvarDirect.vcvAccession;
+                  if (transcriptGroupRank === 0 && !enrichmentData.ambiguousCandidates?.length) {
+                    if (clinvarDirect.codingChange && !enrichmentData.codingChange) {
+                      enrichmentData.codingChange = clinvarDirect.codingChange;
+                    }
+                    if (clinvarDirect.proteinChange && !enrichmentData.proteinChange) {
+                      enrichmentData.proteinChange = clinvarDirect.proteinChange;
+                    }
                   }
-                  if (clinvarDirect.clinvarVariationId) {
-                    enrichmentData.clinvarVariationId = clinvarDirect.clinvarVariationId;
-                  }
-                  if (clinvarDirect.vcvAccession) {
-                    enrichmentData.vcvAccession = clinvarDirect.vcvAccession;
-                  }
-                  if (clinvarDirect.codingChange && !enrichmentData.codingChange) {
-                    enrichmentData.codingChange = clinvarDirect.codingChange;
-                  }
-                  if (clinvarDirect.proteinChange && !enrichmentData.proteinChange) {
-                    enrichmentData.proteinChange = clinvarDirect.proteinChange;
-                  }
-                  if (clinvarDirect.rsId && !enrichmentData.rsId) {
-                    enrichmentData.rsId = clinvarDirect.rsId;
-                  }
+                  if (clinvarDirect.rsId && !enrichmentData.rsId) enrichmentData.rsId = clinvarDirect.rsId;
 
-                  // Second-pass VEP liftover if initial input lacked alleles and ClinVar yielded c. notation
+                  // Second-pass coordinate liftover if ClinVar yielded c. notation on allele-less input
                   if (
+                    !enrichmentData.ambiguousCandidates?.length &&
                     (!enrichmentData.hgvsg || !enrichmentData.hgvsg.includes('>')) &&
                     clinvarDirect.codingChange &&
                     (activeParsed.transcript || enrichmentData.transcript)
                   ) {
                     try {
                       const tx = activeParsed.transcript || enrichmentData.transcript;
-                      const serverBase =
-                        selectedBuild === 'GRCh37'
-                          ? 'https://grch37.rest.ensembl.org'
-                          : 'https://rest.ensembl.org';
-                      const vepUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(tx!)}:${encodeURIComponent(clinvarDirect.codingChange)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
-                      const secondVepData = await performFetch(vepUrl);
-                      if (Array.isArray(secondVepData) && secondVepData.length > 0) {
-                        const resolved = extractHgvsgFromVepRecord(secondVepData[0]);
-                        if (resolved) enrichmentData.hgvsg = resolved;
+                      const secondRes = await resolveVariantValidator(
+                        `${tx!}:${clinvarDirect.codingChange}`,
+                        selectedBuild,
+                        performFetch,
+                      );
+                      if (secondRes.hgvsg) {
+                        enrichmentData.hgvsg = secondRes.hgvsg;
                       }
-                    } catch (secondVepErr: any) {
-                      if (isAbortError(secondVepErr) || secondVepErr?.is429) throw secondVepErr;
-                      console.warn('[VariantHandler] Second-pass VEP liftover failed:', secondVepErr);
+                    } catch (secondErr: any) {
+                      if (isAbortError(secondErr) || secondErr?.is429) throw secondErr;
+                      console.warn('[VariantHandler] Second-pass VariantValidator liftover failed:', secondErr);
                     }
                   }
 
@@ -1250,7 +1754,6 @@ export function useVariantEnrichment(
                     : didQueryClinvar
                     ? 'ok'
                     : 'skipped';
-                  maybeStartAlfa();
                   publishProgress();
                 } catch (e: any) {
                   if (isAbortError(e) || e?.is429) throw e;
@@ -1263,17 +1766,14 @@ export function useVariantEnrichment(
               await Promise.all([
                 coordReadyPromise,
                 refValidateTask,
-                myVariantTask,
-                vepRegionTask,
-                gnomadTask,
+                genebeTask,
+                vvTask,
+                protvarTask,
+                gnomadAndCaddTask,
+                allOfUsTask,
+                dbnsfpTask,
                 clinvarTask,
               ]);
-
-              if (alfaPromise) {
-                await alfaPromise;
-              } else if (providerStatus.alfa === 'pending') {
-                providerStatus.alfa = 'skipped';
-              }
 
               const finalCtx = await coordReadyPromise;
               if (abortController.signal.aborted) {
@@ -1282,11 +1782,15 @@ export function useVariantEnrichment(
 
               abortController.signal.removeEventListener('abort', forwardOuterAbort);
 
-              const hasCoreProviderError = (['myvariant', 'vep', 'clinvar', 'gnomadV4'] as const).some(
-                (p) => providerStatus[p] === 'error',
-              );
-              const hasProviderError = hasCoreProviderError || providerStatus.alfa === 'error';
-              enrichmentData.enrichmentComplete = !hasProviderError;
+              for (const p of Object.keys(providerStatus) as EnrichmentProvider[]) {
+                if (providerStatus[p] === 'pending') {
+                  providerStatus[p] = 'skipped';
+                }
+              }
+
+              const hasAnyProviderError = Object.values(providerStatus).includes('error');
+              enrichmentData.enrichmentComplete = !hasAnyProviderError && !enrichmentData.ambiguousCandidates?.length;
+
               const finalSnapshot: EnrichmentData = {
                 ...enrichmentData,
                 ...(enrichmentData.sources ? { sources: [...enrichmentData.sources] } : {}),
@@ -1294,10 +1798,10 @@ export function useVariantEnrichment(
               };
 
               let secondaryCacheKey: string | undefined;
-              // Cache when core providers succeeded even if optional NCBI ALFA transient-errored.
-              if (!hasCoreProviderError) {
+              // Cache when core providers succeeded without pending/ambiguous state even if optional providers errored
+              if (!hasBlockingCacheStatus(finalSnapshot)) {
                 memoryCache.set(queryKey, finalSnapshot);
-                if (finalCtx.activeQueryKey !== rawQueryKey) {
+                if (finalCtx.activeQueryKey !== rawQueryKey && finalCtx.activeQueryKey.includes(':g.')) {
                   const candidateSecondary = `${finalCtx.activeQueryKey}@${selectedBuild}`;
                   if (candidateSecondary !== queryKey) {
                     secondaryCacheKey = candidateSecondary;
@@ -1351,22 +1855,44 @@ export function useVariantEnrichment(
               }
               if (err?.is429) {
                 attempts++;
+                const hostKey =
+                  typeof err.rateLimitHost === 'string' && err.rateLimitHost
+                    ? err.rateLimitHost
+                    : 'global';
                 const baseRetrySec = err.retryAfter || 5;
                 const backoffSec = Math.round(baseRetrySec * Math.pow(1.5, attempts - 1) + Math.random() * 2);
-                rateLimitResetTime = Date.now() + backoffSec * 1000;
-                console.warn(`[VariantHandler] Rate limit 429 reset in ${backoffSec}s. Attempt ${attempts}/3.`);
+                hostRateLimitResetTimes.set(hostKey, Date.now() + backoffSec * 1000);
+                pendingBackoffMs = backoffSec * 1000;
+                console.warn(`[VariantHandler] Rate limit 429 (${hostKey}) reset in ${backoffSec}s. Attempt ${attempts}/3.`);
                 continue;
               }
               throw err;
             }
           }
+          if (enrichmentData.source !== 'none') {
+            for (const p of Object.keys(providerStatus) as EnrichmentProvider[]) {
+              if (providerStatus[p] === 'pending') {
+                providerStatus[p] = 'error';
+              }
+            }
+            enrichmentData.enrichmentComplete = false;
+            return {
+              ...enrichmentData,
+              ...(enrichmentData.sources ? { sources: [...enrichmentData.sources] } : {}),
+              providerStatus: { ...providerStatus },
+            };
+          }
           throw new Error('Too many requests. Rate limit backoff exceeded.');
         })();
 
-        entry = { promise, abortController };
+        entry = { promise, abortController, consumers: 0 };
         inFlightRequests.set(queryKey, entry);
       }
-      ownedControllersRef.current.set(queryKey, entry.abortController);
+      if (ownedEntriesRef.current.get(queryKey) !== entry) {
+        releaseOwnedKey(queryKey, true);
+        entry.consumers += 1;
+        ownedEntriesRef.current.set(queryKey, entry);
+      }
 
       const activeEntry = entry;
       try {
@@ -1385,27 +1911,25 @@ export function useVariantEnrichment(
         }
         return undefined;
       } finally {
+        releaseOwnedKey(queryKey, false);
         const isCurrentEntry = inFlightRequests.get(queryKey) === activeEntry;
-        if (ownedControllersRef.current.get(queryKey) === activeEntry.abortController) {
-          ownedControllersRef.current.delete(queryKey);
-        }
         if (abortRef.current === activeEntry.abortController) {
           abortRef.current = null;
         }
-        if (isCurrentEntry) {
+        if (isCurrentEntry && activeEntry.consumers === 0) {
           inFlightRequests.delete(queryKey);
         }
         if (
           requestSeqRef.current === reqSeq &&
           currentQueryKeyRef.current === queryKey &&
-          (isCurrentEntry || activeEntry.abortController.signal.aborted === false)
+          !activeEntry.abortController.signal.aborted
         ) {
           setIsLoading(false);
           setProgress(null);
         }
       }
     },
-    [],
+    [releaseOwnedKey],
   );
 
   useEffect(() => {
@@ -1428,14 +1952,9 @@ export function useVariantEnrichment(
 
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
 
-    for (const [k, controller] of ownedControllersRef.current.entries()) {
+    for (const k of Array.from(ownedEntriesRef.current.keys())) {
       if (k !== queryKey) {
-        controller.abort();
-        const active = inFlightRequests.get(k);
-        if (active?.abortController === controller) {
-          inFlightRequests.delete(k);
-        }
-        ownedControllersRef.current.delete(k);
+        releaseOwnedKey(k, true);
       }
     }
 
@@ -1494,6 +2013,11 @@ export function useVariantEnrichment(
 
   const lookupInstantly = useCallback(
     async (targetParsed: ParsedVariant, targetBuild: GenomeBuild): Promise<EnrichmentData | undefined> => {
+      if (!enabled) {
+        resetEnrichmentState();
+        return undefined;
+      }
+
       abortOwnedRequests();
 
       if (debounceTimer.current) {
@@ -1527,10 +2051,11 @@ export function useVariantEnrichment(
 
       return await fetchEnrichment(queryKey, targetBuild, false, targetParsed);
     },
-    [abortOwnedRequests, fetchEnrichment, resetEnrichmentState],
+    [enabled, abortOwnedRequests, fetchEnrichment, resetEnrichmentState],
   );
 
   const refetch = useCallback(() => {
+    if (!enabled) return;
     const queryKey = deriveQueryKey(parsed, build);
     if (!queryKey) return;
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
@@ -1540,7 +2065,7 @@ export function useVariantEnrichment(
     setIsLoading(true);
     setProgress('Refreshing annotations...');
     void fetchEnrichment(queryKey, build, true, parsed);
-  }, [parsed, build, fetchEnrichment]);
+  }, [enabled, parsed, build, fetchEnrichment]);
 
   return { enrichment, isLoading, progress, error, refetch, lookupInstantly };
 }

@@ -74,9 +74,17 @@ export interface ClinVarDirectOptions {
   build?: GenomeBuild;
   expectedGenomic?: ExpectedGenomicCoord;
   throwOnError?: boolean;
+  /** Optional user-supplied NCBI API key raising E-utilities quota from 3 req/s to 10 req/s. */
+  ncbiApiKey?: string;
 }
 
 const EUTILS_BASE = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
+
+function appendNcbiApiKey(url: string, apiKey?: string): string {
+  const clean = apiKey?.trim();
+  if (!clean) return url;
+  return `${url}&api_key=${encodeURIComponent(clean)}`;
+}
 
 /**
  * Fetch a URL via the background service worker when running as an extension,
@@ -130,7 +138,10 @@ export async function searchClinVarByRsId(
 
   // Try 1: Exact quoted rsID term
   const term = `"${rsWithPrefix}"`;
-  const url = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(term)}&retmode=json&retmax=1`;
+  const url = appendNcbiApiKey(
+    `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(term)}&retmode=json&retmax=1`,
+    options?.ncbiApiKey,
+  );
   let try1Err: unknown = null;
   try {
     const data = await fetcher(url);
@@ -143,7 +154,10 @@ export async function searchClinVarByRsId(
   }
 
   // Try 2: Unquoted rsID term fallback
-  const fallbackUrl = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(rsWithPrefix)}&retmode=json&retmax=1`;
+  const fallbackUrl = appendNcbiApiKey(
+    `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(rsWithPrefix)}&retmode=json&retmax=1`,
+    options?.ncbiApiKey,
+  );
   try {
     const data = await fetcher(fallbackUrl);
     const ids = data?.esearchresult?.idlist;
@@ -187,7 +201,10 @@ async function searchClinVarIdsByHgvs(
     term = `("${accession}:${change}") OR ("${change}" AND ${chrom}[CHR]${posClause})`;
   }
   const retmax = isGenomicChr ? 5 : 1;
-  const url = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(term)}&retmode=json&retmax=${retmax}`;
+  const url = appendNcbiApiKey(
+    `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(term)}&retmode=json&retmax=${retmax}`,
+    options?.ncbiApiKey,
+  );
   let try1Err: unknown = null;
   try {
     const data = await fetcher(url);
@@ -211,7 +228,10 @@ async function searchClinVarIdsByHgvs(
     const chrom = accession.replace(/^chr/i, '');
     fallbackTerm = `(${fallbackTerm}) OR "${chrom}:${change}"`;
   }
-  const fallbackUrl = `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(fallbackTerm)}&retmode=json&retmax=1`;
+  const fallbackUrl = appendNcbiApiKey(
+    `${EUTILS_BASE}/esearch.fcgi?db=clinvar&term=${encodeURIComponent(fallbackTerm)}&retmode=json&retmax=1`,
+    options?.ncbiApiKey,
+  );
   try {
     const data = await fetcher(fallbackUrl);
     const ids = data?.esearchresult?.idlist;
@@ -306,7 +326,10 @@ export async function fetchClinVarSummary(
     .filter(Boolean);
   if (candidateIds.length === 0) return {};
 
-  const url = `${EUTILS_BASE}/esummary.fcgi?db=clinvar&id=${encodeURIComponent(candidateIds.join(','))}&retmode=json`;
+  const url = appendNcbiApiKey(
+    `${EUTILS_BASE}/esummary.fcgi?db=clinvar&id=${encodeURIComponent(candidateIds.join(','))}&retmode=json`,
+    options?.ncbiApiKey,
+  );
   const data = await fetcher(url);
 
   const targetAssembly = build === 'GRCh37' ? 'GRCh37' : 'GRCh38';

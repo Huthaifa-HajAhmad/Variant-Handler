@@ -8,24 +8,52 @@
 import { ParsedVariant, GenomeBuild } from '../parser';
 import { EnrichmentData } from './types';
 
-export const CACHE_STORAGE_KEY = 'variantstream_enrichment_cache_v10';
+export const CACHE_STORAGE_KEY = 'variantstream_enrichment_cache_v11';
 export const CACHE_TTL_MS      = 24 * 60 * 60 * 1000; // 24 hours
 export const DEBOUNCE_MS       = 300;
-export const SESSION_CACHE_KEY = 'variantstream_enrichment_cache_v10';
+export const SESSION_CACHE_KEY = 'variantstream_enrichment_cache_v11';
+
+export const CORE_CACHE_PROVIDERS = ['genebe', 'clinvar', 'gnomadV4', 'variantvalidator'] as const;
+
+export function hasBlockingCacheStatus(
+  cached: Pick<EnrichmentData, 'providerStatus' | 'ambiguousCandidates'>,
+): boolean {
+  if (cached.ambiguousCandidates && cached.ambiguousCandidates.length > 0) {
+    return true;
+  }
+  if (cached.providerStatus) {
+    if (Object.values(cached.providerStatus).includes('pending')) {
+      return true;
+    }
+    if (CORE_CACHE_PROVIDERS.some((p) => cached.providerStatus?.[p] === 'error')) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function isValidCacheEntry(queryKey: string, cached: EnrichmentData | undefined): cached is EnrichmentData {
   if (!cached) return false;
   const age = Date.now() - cached.fetchedAt;
   if (age >= CACHE_TTL_MS) return false;
-  if (cached.providerStatus && Object.values(cached.providerStatus).includes('error')) {
+  if (hasBlockingCacheStatus(cached)) {
     return false;
   }
   if (cached.enrichmentComplete) return true;
+  if (
+    cached.providerStatus &&
+    CORE_CACHE_PROVIDERS.every(
+      (p) => cached.providerStatus?.[p] === 'ok' || cached.providerStatus?.[p] === 'skipped',
+    )
+  ) {
+    return true;
+  }
   const isEmpty =
     !cached.rsId &&
     (cached.gnomadAf === undefined || cached.gnomadAf === null) &&
     (cached.gnomadV4ExomeAf === undefined || cached.gnomadV4ExomeAf === null) &&
     (cached.gnomadV4GenomeAf === undefined || cached.gnomadV4GenomeAf === null) &&
+    (cached.allOfUsAf === undefined || cached.allOfUsAf === null) &&
     !cached.clinvarSignificance &&
     !cached.geneSymbol;
   return !isEmpty;

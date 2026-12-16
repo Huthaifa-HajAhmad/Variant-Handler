@@ -32,12 +32,13 @@ import { parseRetryAfterSeconds } from '../lib/enrichment/networkServices';
 const BACKGROUND_FETCH_TIMEOUT_MS = 20_000;
 
 const ALLOWED_DOMAINS = [
-  'myvariant.info',
-  'rest.ensembl.org',
-  'grch37.rest.ensembl.org',
+  'api.genebe.net',
+  'rest.variantvalidator.org',
+  'www.ebi.ac.uk',
+  'query.dbnsfp.org',
+  'public.api.researchallofus.org',
   'eutils.ncbi.nlm.nih.gov',
   'api.genome.ucsc.edu',
-  'api.ncbi.nlm.nih.gov',
 ];
 
 const activeFetches = new Map<string, AbortController>();
@@ -146,10 +147,32 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         controller.abort();
       }, BACKGROUND_FETCH_TIMEOUT_MS);
 
-      fetch(urlStr, {
-        headers: { Accept: 'application/json' },
+      const method = message.method === 'POST' ? 'POST' : 'GET';
+      const fetchHeaders: Record<string, string> = { Accept: 'application/json' };
+      if (method === 'POST') {
+        fetchHeaders['Content-Type'] = 'application/json';
+      }
+      // Strict credential isolation: only forward Authorization to api.genebe.net
+      if (
+        parsedUrl.hostname === 'api.genebe.net' &&
+        message.headers &&
+        typeof message.headers === 'object' &&
+        typeof message.headers.Authorization === 'string' &&
+        message.headers.Authorization
+      ) {
+        fetchHeaders.Authorization = message.headers.Authorization;
+      }
+
+      const fetchInit: RequestInit = {
+        method,
+        headers: fetchHeaders,
         signal: controller.signal,
-      })
+      };
+      if (method === 'POST' && message.body !== undefined) {
+        fetchInit.body = typeof message.body === 'string' ? message.body : JSON.stringify(message.body);
+      }
+
+      fetch(urlStr, fetchInit)
         .then(async (res) => {
           if (res.status === 429) {
             return {

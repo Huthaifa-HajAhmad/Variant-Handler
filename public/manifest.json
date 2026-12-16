@@ -17,6 +17,7 @@
     "*://*.ncbi.nlm.nih.gov/*",
     "*://mutalyzer.nl/*",
     "*://variantvalidator.org/*",
+    "*://rest.variantvalidator.org/*",
     "*://franklin.genoox.com/*",
     "*://*.oncokb.org/*",
     "*://*.varsome.com/*",
@@ -26,9 +27,10 @@
     "*://platform.opentargets.org/*",
     "*://mobidetails.chu-montpellier.fr/*",
     "*://mobidetails.iurc.montp.inserm.fr/*",
-    "*://myvariant.info/*",
-    "*://rest.ensembl.org/*",
-    "*://grch37.rest.ensembl.org/*",
+    "*://www.ebi.ac.uk/*",
+    "*://query.dbnsfp.org/*",
+    "*://public.api.researchallofus.org/*",
+    "*://databrowser.researchallofus.org/*",
     "*://api.genome.ucsc.edu/*"
   ],
   "action": {
@@ -51,7 +53,7 @@
     "default_path": "index.html"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; connect-src https://myvariant.info https://rest.ensembl.org https://grch37.rest.ensembl.org https://eutils.ncbi.nlm.nih.gov https://api.genome.ucsc.edu https://api.ncbi.nlm.nih.gov;"
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src https:;"
   },
   "commands": {
     "_execute_action": {
@@ -80,7 +82,10 @@
         "*://wintervar.wglab.org/*",
         "*://platform.opentargets.org/*",
         "*://mobidetails.chu-montpellier.fr/*",
-        "*://mobidetails.iurc.montp.inserm.fr/*"
+        "*://mobidetails.iurc.montp.inserm.fr/*",
+        "*://databrowser.researchallofus.org/*",
+        "*://www.ebi.ac.uk/ProtVar/*",
+        "*://query.dbnsfp.org/*"
       ],
       "js": [
         "assets/content.js"
