@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [2.6.0] — 2026-12-16
+
+### ⚡ Next-Gen Enrichment Engine & Quota Architecture
+- **Modern Provider Stack (`genebe.ts`, `variantValidator.ts`, `protvar.ts`, `dbnsfp.ts`, `allOfUs.ts`, `ucscGnomad.ts`)** — replaced legacy Ensembl VEP, MyVariant.info, and NCBI ALFA (`ncbiAlfa.ts`) with GeneBe (`/v1/variant`, `/v2/convert`, point `/v2/liftover`, `/v1/whoami`), VariantValidator dual-assembly `mane_select`, EMBL-EBI ProtVar (`/api/mapping`), All of Us CDR v8 (`public.api.researchallofus.org` on GRCh38 + dbNSFP 250K on GRCh37), dbNSFP v5.4c (`query.dbnsfp.org` Cloudflare CDN `/data/variant` permalinks + `/api/query`), and UCSC CADD v1.7 bigWig tracks (`hg38` and `hg19`).
+- **Per-User Quotas & Credentials (`providerConfig.ts`, `SettingsModal.tsx`)** — added per-user `dbnsfpMode` (**Auto (CDN)**, **Quota Saver**, **Custom self-hosted HTTPS server + Bearer key**, or **Off**), personal GeneBe HTTP Basic credentials with live `/v1/whoami` verification, and optional NCBI ClinVar API key (10 req/s), stored strictly in side-panel `localStorage`.
+
+### 🚀 Launchpad & Autofill Expansion
+- **19 Clinical Portals (`platforms.ts`, `urlBuilders.ts`, `content/index.ts`, `ActiveTabIntegrationCard.tsx`)** — added **All of Us**, **ProtVar**, and **dbNSFP** Launchpad buttons and active-tab search-input autofill handlers with consistent `M`/`MT` normalization and GRCh38 / SNV deep-link gating.
+
+### 🛡️ Clinical Precision, Security & Concurrency Hardening
+- **Safe GRCh37 Liftover & Multi-Allelic Disambiguation (`useVariantEnrichment.ts`, `genebe.ts`, `variantValidator.ts`, `dbnsfp.ts`)** — eliminated GeneBe variant-liftover `REF_MISMATCH` allele corruption by preferring VariantValidator dual-assembly `grch37` loci and falling back to point/interval liftover + minus-strand `reverseComplement()` + UCSC `hg19` reference validation; flags multi-allelic rsIDs/`GENE:p.` (`rs113488022`) instead of arbitrarily picking the first allele or caching.
+- **Honest Provenance & Dataset Labeling (`genebe.ts`, `LiveEnrichmentDetailsCard.tsx`, `payloadProjection.ts`)** — corrected GeneBe gnomAD labels to `v4.1 Genome` / `v4.1 Exome`, filtered genome/exome `AC0` sentinels and prevented `0` genome AF from shadowing nonzero exome AF, aligned dbNSFP multi-isoform semicolon-delimited scores/predictions to `MANE`/`Ensembl_canonical` indices, prioritized `MANE_Select` consequences before background IPC truncation, enforced coherent `{transcript, codingChange, proteinChange}` provenance (`VariantValidator` > `GeneBe` > `ProtVar`), and labeled `All of Us: (v8)` / `(250K)` and `ClinVar via GeneBe` separately.
+- **Isolation, Rate Limits & Privacy Guards (`providerConfig.ts`, `cache.ts`, `SettingsModal.tsx`, `useVariantEnrichment.ts`)** — enforced strict fail-closed custom dbNSFP HTTPS URL validation (`isValidCustomDbnsfpUrl`), `redirect: 'error'`, `credentials: 'omit'`, and 20s timeouts; isolated 429 backoff per host and kept core results when optional providers hit 429; honored `enabled === false` across instant lookup/paste and refetch; ref-counted shared `inFlightRequests`; invalidated cache on setting commits; and aligned cache validity across read and write paths.
+
+### 🧪 Tests & Documentation
+- Added `src/__tests__/allOfUs.test.ts` and `src/__tests__/modernProviders.test.ts`, replaced `ncbiAlfa.test.ts`, and expanded regression coverage across `performanceOptimizations.test.ts`, `enrichment.test.ts`, and `clinvarAutofillAndWorkbench.test.tsx` (**467 passing unit tests** across **29 files**, plus **11 Playwright E2E tests**).
+
 ## [2.5.1] — 2026-12-16
 
 ### 🛠️ Critical Fixes

@@ -3,7 +3,7 @@
  * Single source of truth for all frontend UI components and badge notifications.
  */
 
-export const APP_VERSION = '2.5.1';
+export const APP_VERSION = '2.6.0';
 
 /**
  * Version-scoped localStorage key so every release automatically
@@ -27,20 +27,20 @@ export const LATEST_RELEASE: ReleaseNote = {
   date: '2026-12-16',
   highlights: [
     {
-      title: '🧬 Minus-Strand VEP Fix',
-      desc: 'Requests vcf_string=1 and reverse-complements minus-strand Ensembl VEP alleles so minus-strand genes (such as ADGRL1, BRAF, BRCA1) map to true forward-strand genomic coordinates, gnomAD, and MyVariant predictors.',
+      title: '⚡ Next-Gen Enrichment Engine',
+      desc: 'Replaced Ensembl VEP, MyVariant.info, and NCBI ALFA with GeneBe, VariantValidator dual-assembly mapping, EMBL-EBI ProtVar, All of Us CDR v8, per-user dbNSFP v5.4c, and UCSC CADD v1.7.',
     },
     {
-      title: '🎯 Direct ClinVar VCV & RefSeq Routing',
-      desc: 'Routes ClinVar lookups straight to /clinvar/variation/<UID>/ when matched live, converts genomic SNVs/MNVs to assembly-exact RefSeq NC_ HGVSg on /clinvar/?term=, and splits gene + c. change across the 3-box search form to bypass ClinVar [VARNAME] and hyphen-splitting failures.',
+      title: '🔑 Per-User dbNSFP & API Quotas',
+      desc: 'Routes GRCh38 SNVs through Cloudflare CDN permalinks with Auto, Quota Saver, Custom self-hosted HTTPS server + Bearer token, or Off modes alongside personal GeneBe & NCBI ClinVar API keys.',
     },
     {
-      title: '🔬 Offline Parenthesized Gene Extraction',
-      desc: 'Extracts parenthesized HGNC gene symbols from ClinVar labels such as NM_014921.5(ADGRL1):c.4201A>G immediately in the local parser while ignoring genome build annotations.',
+      title: '🚀 19 Clinical Portals in Launchpad',
+      desc: 'Added All of Us Data Browser, EMBL-EBI ProtVar, and dbNSFP v5.4c Launchpad deep links and active-tab content-script autofill.',
     },
     {
-      title: '📊 Accurate gnomAD vs. ALFA Status',
-      desc: 'Decouples transient NCBI ALFA HTTP 502 errors from the gnomAD (AC/AN) card so empty gnomAD lookups honestly show Not found in gnomAD and core results remain cached.',
+      title: '🛡️ Clinical Precision & Privacy Hardening',
+      desc: 'Uses VariantValidator + UCSC hg19 sequence-verified point liftover on GRCh37, disambiguates multi-allelic rsIDs, labels gnomAD v4.1 & All of Us provenance, isolates 429 backoff per host, and fails closed on invalid custom endpoints.',
     },
   ],
 };
