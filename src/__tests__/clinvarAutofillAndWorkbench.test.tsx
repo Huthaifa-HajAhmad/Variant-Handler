@@ -9,7 +9,7 @@ import {
   formatAutofillVariantForPlatform,
   toRefSeqGenomicHgvs,
 } from '../lib/parser';
-import { extractHgvsgFromVepRecord, reverseComplementDna } from '../hooks/useVariantEnrichment';
+import { parseVariantValidatorResponse } from '../hooks/useVariantEnrichment';
 import LiveEnrichmentDetailsCard from '../components/workbench/LiveEnrichmentDetailsCard';
 import { getPlatformUnavailableActionInfo } from '../lib/platformActionHelper';
 import { resolveActualGeneSymbol, formatMobiDetailsPayload } from '../utils/variantUtils';
@@ -283,39 +283,20 @@ describe('ClinVar multi-field form autofill & NCBI builders', () => {
     expect(inputs.location?.value).toBe('');
   });
 
-  it('reverse-complements minus-strand VEP transcript alleles and prefers vcf_string on SNVs', () => {
-    expect(reverseComplementDna('ACGTN')).toBe('NACGT');
-    expect(
-      extractHgvsgFromVepRecord({
-        seq_region_name: '19',
-        start: 14151082,
-        end: 14151082,
-        strand: -1,
-        allele_string: 'A/G',
-        vcf_string: '19-14151082-T-C',
-      }),
-    ).toBe('chr19:g.14151082T>C');
-
-    // Minus-strand fallback without vcf_string (SNV + MNV + insertion)
-    expect(
-      extractHgvsgFromVepRecord({
-        seq_region_name: '19',
-        start: 14151082,
-        end: 14151082,
-        strand: -1,
-        allele_string: 'A/G',
-      }),
-    ).toBe('chr19:g.14151082T>C');
-
-    expect(
-      extractHgvsgFromVepRecord({
-        seq_region_name: '7',
-        start: 140753336,
-        end: 140753337,
-        strand: -1,
-        allele_string: 'GT/AA',
-      }),
-    ).toBe('chr7:g.140753336_140753337AC>TT');
+  it('resolves minus-strand RefSeq coding transcripts to forward-strand genomic HGVSg via VariantValidator', () => {
+    const vvPayload = {
+      'NM_014921.5:c.4201A>G': {
+        gene_symbol: 'ADGRL1',
+        hgvs_transcript_variant: 'NM_014921.5:c.4201A>G',
+        hgvs_predicted_protein_consequence: { tlr: 'NP_055736.2:p.(Ser1401Gly)' },
+        primary_assembly_loci: {
+          grch38: { vcf: { chr: '19', pos: '14151082', ref: 'T', alt: 'C' } },
+        },
+      },
+    };
+    const res = parseVariantValidatorResponse(vvPayload, 'GRCh38');
+    expect(res.hgvsg).toBe('chr19:g.14151082T>C');
+    expect(res.proteinChange).toBe('p.Ser1401Gly');
 
     // Ignores genome build annotations in parentheses rather than misidentifying them as genes
     const buildAnnotated = parseVariant('NM_000277.3(GRCh38):c.1222C>T');
@@ -370,19 +351,19 @@ describe('Source attribution badge & VCF coordinate highlighting', () => {
   });
 
   it('formats multi-provider attribution truthfully without blaming ClinVar on empty results', () => {
-    expect(formatEnrichmentSourceLabel({ source: 'both', sources: ['myvariant', 'ensembl'] })).toBe(
-      'MyVariant + Ensembl',
+    expect(formatEnrichmentSourceLabel({ source: 'both', sources: ['genebe', 'variantvalidator'] })).toBe(
+      'GeneBe + VariantValidator',
     );
-    expect(formatEnrichmentSourceLabel({ source: 'both', sources: ['myvariant', 'clinvar'] })).toBe(
-      'MyVariant + ClinVar',
+    expect(formatEnrichmentSourceLabel({ source: 'both', sources: ['genebe', 'clinvar'] })).toBe(
+      'GeneBe + ClinVar',
     );
-    expect(formatEnrichmentSourceLabel({ source: 'both', sources: ['myvariant', 'ensembl', 'clinvar'] })).toBe(
-      'MyVariant + Ensembl + ClinVar',
-    );
-    expect(formatEnrichmentSourceLabel({ source: 'both' })).toBe('MyVariant + ClinVar');
+    expect(
+      formatEnrichmentSourceLabel({ source: 'both', sources: ['genebe', 'variantvalidator', 'clinvar'] }),
+    ).toBe('GeneBe + VariantValidator + ClinVar');
+    expect(formatEnrichmentSourceLabel({ source: 'both' })).toBe('GeneBe + ClinVar');
   });
 
-  it('renders MyVariant + Ensembl pill inside VariantWorkbench when sources exclude ClinVar', async () => {
+  it('renders GeneBe + VariantValidator pill inside VariantWorkbench when sources exclude ClinVar', async () => {
     const parsed = parseVariant('19-14157289-G-C');
     await act(async () => {
       root.render(
@@ -402,7 +383,7 @@ describe('Source attribution badge & VCF coordinate highlighting', () => {
             codingChange: 'c.2707C>G',
             proteinChange: 'p.Leu903Val',
             source: 'both',
-            sources: ['myvariant', 'ensembl'],
+            sources: ['genebe', 'variantvalidator'],
             fetchedAt: Date.now(),
           }}
           enrichmentLoading={false}
@@ -412,8 +393,8 @@ describe('Source attribution badge & VCF coordinate highlighting', () => {
       );
     });
 
-    expect(container.textContent).toContain('MyVariant + Ensembl');
-    expect(container.textContent).not.toContain('MyVariant + ClinVar');
+    expect(container.textContent).toContain('GeneBe + VariantValidator');
+    expect(container.textContent).not.toContain('GeneBe + ClinVar');
   });
 
   it('renders syntax-colored spans for VCF dash coordinates (19-14157289-G-C)', async () => {
@@ -439,24 +420,24 @@ describe('Source attribution badge & VCF coordinate highlighting', () => {
     expect(el?.closest('tr')?.id).toBe('row-match');
   });
 
-  it('keeps gnomAD (AC/AN) showing "Not found in gnomAD" when only NCBI ALFA fails', async () => {
+  it('keeps gnomAD showing "Not found in gnomAD" when only All of Us fails and renders All of Us counts when resolved', async () => {
     await act(async () => {
       root.render(
         <LiveEnrichmentDetailsCard
           enrichment={{
             source: 'both',
-            sources: ['ensembl', 'clinvar'],
+            sources: ['variantvalidator', 'clinvar'],
             geneSymbol: 'ADGRL1',
             rsId: 'rs2512696201',
             clinvarSignificance: 'Uncertain significance',
             clinvarReview: 'criteria provided, single submitter',
             fetchedAt: Date.now(),
             providerStatus: {
-              myvariant: 'ok',
-              vep: 'ok',
+              genebe: 'ok',
+              variantvalidator: 'ok',
               clinvar: 'ok',
               gnomadV4: 'ok',
-              alfa: 'error',
+              allOfUs: 'error',
             },
           }}
           enrichmentLoading={false}
@@ -468,6 +449,41 @@ describe('Source attribution badge & VCF coordinate highlighting', () => {
     });
 
     expect(container.textContent).toContain('Not found in gnomAD');
+    expect(container.textContent).toContain('All of Us (v8):Unavailable');
     expect(container.textContent).not.toContain('Unavailable — refresh to retry');
+
+    await act(async () => {
+      root.render(
+        <LiveEnrichmentDetailsCard
+          enrichment={{
+            source: 'both',
+            sources: ['genebe', 'clinvar'],
+            geneSymbol: 'ADGRL1',
+            clinvarSignificance: 'Uncertain significance',
+            clinvarSource: 'genebe',
+            allOfUsAf: 3.0e-6,
+            allOfUsAc: 3,
+            allOfUsAn: 1068700,
+            allOfUsSource: 'cdr-v8',
+            fetchedAt: Date.now(),
+            providerStatus: {
+              genebe: 'ok',
+              clinvar: 'error',
+              gnomadV4: 'ok',
+              allOfUs: 'ok',
+            },
+          }}
+          enrichmentLoading={false}
+          isLight={true}
+          copiedId={null}
+          handleCopyValue={() => {}}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain('All of Us: (v8)');
+    expect(container.textContent).toContain('3/1,068,700');
+    expect(container.textContent).toContain('ClinVar via GeneBe (may be out of date)');
+    expect(container.textContent).toContain('Live ClinVar unavailable — refresh to retry');
   });
 });

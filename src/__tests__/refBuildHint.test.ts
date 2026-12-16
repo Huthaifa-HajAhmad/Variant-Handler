@@ -1,8 +1,8 @@
 /**
  * Bug 1.2 regression: the "wrong genome build?" hint must compare the reference
- * allele at the LIFTED coordinate on the other assembly. Comparing at the same
- * numeric coordinate inspects an unrelated locus (~25% random false positives).
- * The hint is also computed separately so it never blocks the live lookup.
+ * allele at the LIFTED coordinate on the other assembly (via GeneBe liftover).
+ * Comparing at the same numeric coordinate inspects an unrelated locus (~25%
+ * random false positives). The hint is also computed non-blockingly.
  */
 import { describe, it, expect } from 'vitest';
 import { validateRefAllele, suggestBuildForRefMismatch } from '../lib/enrichment/ucscSequence';
@@ -32,8 +32,11 @@ describe('suggestBuildForRefMismatch - lifts coordinates before comparing', () =
     const seen: string[] = [];
     const mockFetch: Fetch = async (url) => {
       seen.push(url);
-      if (url.includes('/map/human/GRCh38/7:140453136..140453136:1/GRCh37')) {
-        return { mappings: [{ mapped: { seq_region_name: '7', start: 140152936, end: 140152936, strand: 1 } }] };
+      if (url.includes('/v2/liftover') && url.includes('from=hg38') && url.includes('dest=hg19')) {
+        return {
+          status: 'RESOLVED',
+          candidates: [{ chr: 'chr7', start: 140152936, end: 140152936, strand: '+' }],
+        };
       }
       // Lifted coordinate (0-based start = 140152935) holds the matching base.
       if (url.includes('genome=hg19') && url.includes('start=140152935')) return { dna: 'A' };
@@ -50,8 +53,11 @@ describe('suggestBuildForRefMismatch - lifts coordinates before comparing', () =
   it('returns null when the base at the lifted position does not match (chance match at un-lifted coordinate is ignored)', async () => {
     const p2 = parseVariant('chr7:g.140453137A>T');
     const mockFetch: Fetch = async (url) => {
-      if (url.includes('/map/human/')) {
-        return { mappings: [{ mapped: { seq_region_name: '7', start: 140152937, end: 140152937, strand: 1 } }] };
+      if (url.includes('/v2/liftover')) {
+        return {
+          status: 'RESOLVED',
+          candidates: [{ chr: 'chr7', start: 140152937, end: 140152937, strand: '+' }],
+        };
       }
       if (url.includes('start=140152936')) return { dna: 'G' };
       if (url.includes('start=140453136')) return { dna: 'A' }; // misleading un-lifted match
@@ -63,8 +69,11 @@ describe('suggestBuildForRefMismatch - lifts coordinates before comparing', () =
   it('handles minus-strand liftover by complementing the base', async () => {
     const p3 = parseVariant('chr7:g.140453138A>T');
     const mockFetch: Fetch = async (url) => {
-      if (url.includes('/map/human/')) {
-        return { mappings: [{ mapped: { seq_region_name: '7', start: 140152938, end: 140152938, strand: -1 } }] };
+      if (url.includes('/v2/liftover')) {
+        return {
+          status: 'RESOLVED',
+          candidates: [{ chr: 'chr7', start: 140152938, end: 140152938, strand: '-' }],
+        };
       }
       if (url.includes('start=140152937')) return { dna: 'T' }; // complement of input ref 'A'
       return { dna: '' };
@@ -73,10 +82,10 @@ describe('suggestBuildForRefMismatch - lifts coordinates before comparing', () =
   });
 
   it('returns null when there is no mapping, a different-length mapping, or the network fails', async () => {
-    expect(await suggestBuildForRefMismatch(parsed, 'GRCh38', async () => ({ mappings: [] }))).toBeNull();
+    expect(await suggestBuildForRefMismatch(parsed, 'GRCh38', async () => ({ candidates: [] }))).toBeNull();
     expect(
       await suggestBuildForRefMismatch(parsed, 'GRCh38', async () => ({
-        mappings: [{ mapped: { seq_region_name: '7', start: 10, end: 12, strand: 1 } }],
+        candidates: [{ chr: 'chr7', start: 10, end: 12, strand: '+' }],
       })),
     ).toBeNull();
     expect(

@@ -6,7 +6,7 @@ import { act } from 'react';
 import { useVariantEnrichment, clearEnrichmentCache } from '../hooks/useVariantEnrichment';
 import { parseVariant } from '../lib/parser';
 import * as clinvarDirectModule from '../lib/clinvarDirect';
-import * as ncbiAlfaModule from '../lib/ncbiAlfa';
+import * as allOfUsModule from '../lib/allOfUs';
 
 vi.mock('../lib/clinvarDirect', async () => {
   const actual = await vi.importActual<typeof clinvarDirectModule>('../lib/clinvarDirect');
@@ -16,15 +16,15 @@ vi.mock('../lib/clinvarDirect', async () => {
   };
 });
 
-vi.mock('../lib/ncbiAlfa', async () => {
-  const actual = await vi.importActual<typeof ncbiAlfaModule>('../lib/ncbiAlfa');
+vi.mock('../lib/allOfUs', async () => {
+  const actual = await vi.importActual<typeof allOfUsModule>('../lib/allOfUs');
   return {
     ...actual,
-    resolveNcbiAlfa: vi.fn(),
+    resolveAllOfUs: vi.fn(),
   };
 });
 
-describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (Bug 1.6)', () => {
+describe('useVariantEnrichment - pure genomic inputs run live ClinVar Direct and All of Us', () => {
   let container: HTMLDivElement;
   let root: any;
   let sendMessageMock: any;
@@ -52,18 +52,25 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
     delete (globalThis as any).chrome;
   });
 
-  it('runs ClinVar direct lookup and ALFA for pure genomic input chr7:g.140753336A>T', async () => {
-    // Mock MyVariant returning rsId but no transcript/codingChange
+  it('runs ClinVar Direct and All of Us at t=0 for pure genomic input chr7:g.140753336A>T', async () => {
     sendMessageMock.mockImplementation((msg: any, cb: any) => {
       const url = msg.url || '';
-      if (url.includes('myvariant.info')) {
+      if (url.includes('api.genebe.net/cloud/api-public/v1/variant')) {
         cb({
           success: true,
           data: {
-            _id: 'chr7:g.140753336A>T',
-            dbsnp: { rsid: 'rs121913529' },
-            clinvar: { rcv: [{ accession: 'RCV000000001', clinical_significance: 'Pathogenic' }] }
-          }
+            variants: [
+              {
+                chr: '7',
+                pos: 140753336,
+                ref: 'A',
+                alt: 'T',
+                gene_symbol: 'BRAF',
+                transcript: 'NM_004333.6',
+                dbsnp: 'rs121913529',
+              },
+            ],
+          },
         });
       } else {
         cb({ success: true, data: {} });
@@ -77,9 +84,11 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
       rsId: 'rs121913529',
     });
 
-    const mockAlfa = vi.mocked(ncbiAlfaModule.resolveNcbiAlfa);
-    mockAlfa.mockResolvedValue({
-      alfaAf: 0.000042,
+    const mockAllOfUs = vi.mocked(allOfUsModule.resolveAllOfUs);
+    mockAllOfUs.mockResolvedValue({
+      allOfUsAf: 0.000042,
+      allOfUsAc: 45,
+      allOfUsAn: 1068700,
     });
 
     let hookResult: any;
@@ -89,7 +98,6 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
     }
 
     const parsed = parseVariant('chr7:g.140753336A>T');
-    // Verify that parsed has NO transcript and NO codingChange
     expect(parsed.transcript).toBeUndefined();
     expect(parsed.codingChange).toBeUndefined();
 
@@ -101,17 +109,16 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
       await hookResult.lookupInstantly(parsed, 'GRCh38');
     });
 
-    // In Bug 1.6, resolveClinVarDirect was NOT called for pure genomic inputs because hgvsForClinVar was empty
     expect(mockClinVarDirect).toHaveBeenCalled();
-    // In Bug 1.6, resolveNcbiAlfa was NOT called because it was nested under hgvsForClinVar
-    expect(mockAlfa).toHaveBeenCalledWith('rs121913529', 'T', expect.any(Function));
-    expect(hookResult.enrichment?.alfaAf).toBe(0.000042);
+    expect(mockAllOfUs).toHaveBeenCalledWith('7', '140753336', 'A', 'T', expect.any(Function));
+    expect(hookResult.enrichment?.allOfUsAf).toBe(0.000042);
+    expect(hookResult.enrichment?.allOfUsAc).toBe(45);
+    expect(hookResult.enrichment?.allOfUsAn).toBe(1068700);
     expect(hookResult.enrichment?.clinvarSignificance).toBe('Pathogenic');
   });
 
-  it('runs ClinVar direct lookup by HGVSg when MyVariant returns not found and no rsId', async () => {
-    // Mock MyVariant returning not found
-    sendMessageMock.mockImplementation((msg: any, cb: any) => {
+  it('runs ClinVar Direct by HGVSg when GeneBe returns no variant and runs All of Us by coordinates', async () => {
+    sendMessageMock.mockImplementation((_msg: any, cb: any) => {
       cb({ success: true, data: { notfound: true } });
     });
 
@@ -121,9 +128,9 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
       rsId: 'rs99999999',
     });
 
-    const mockAlfa = vi.mocked(ncbiAlfaModule.resolveNcbiAlfa);
-    mockAlfa.mockResolvedValue({
-      alfaAf: 0.001,
+    const mockAllOfUs = vi.mocked(allOfUsModule.resolveAllOfUs);
+    mockAllOfUs.mockResolvedValue({
+      allOfUsAf: 0.001,
     });
 
     let hookResult: any;
@@ -142,27 +149,24 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
       await hookResult.lookupInstantly(parsed, 'GRCh38');
     });
 
-    // ClinVar direct must be called with HGVSg or genomic query
     expect(mockClinVarDirect).toHaveBeenCalledWith(
       expect.stringMatching(/^chr7:g\.140753336A>T/),
       'GRCh38',
       expect.objectContaining({ performFetch: expect.any(Function), build: 'GRCh38' }),
     );
-    // And since ClinVar returned an rsId, ALFA should also run
-    expect(mockAlfa).toHaveBeenCalledWith('rs99999999', 'T', expect.any(Function));
-    expect(hookResult.enrichment?.alfaAf).toBe(0.001);
+    expect(mockAllOfUs).toHaveBeenCalledWith('7', '140753336', 'A', 'T', expect.any(Function));
+    expect(hookResult.enrichment?.allOfUsAf).toBe(0.001);
   });
 
   it('handles hyphen-separated genomic input 12-25245350-C-T', async () => {
     sendMessageMock.mockImplementation((msg: any, cb: any) => {
       const url = msg.url || '';
-      if (url.includes('myvariant.info')) {
+      if (url.includes('api.genebe.net/cloud/api-public/v1/variant')) {
         cb({
           success: true,
           data: {
-            _id: 'chr12:g.25245350C>T',
-            dbsnp: { rsid: 'rs121913279' }
-          }
+            variants: [{ chr: '12', pos: 25245350, ref: 'C', alt: 'T', dbsnp: 'rs121913279' }],
+          },
         });
       } else {
         cb({ success: true, data: {} });
@@ -175,9 +179,11 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
       rsId: 'rs121913279',
     });
 
-    const mockAlfa = vi.mocked(ncbiAlfaModule.resolveNcbiAlfa);
-    mockAlfa.mockResolvedValue({
-      alfaAf: 0.00002,
+    const mockAllOfUs = vi.mocked(allOfUsModule.resolveAllOfUs);
+    mockAllOfUs.mockResolvedValue({
+      allOfUsAf: 0.00002,
+      allOfUsAc: 21,
+      allOfUsAn: 1068700,
     });
 
     let hookResult: any;
@@ -197,14 +203,14 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
     });
 
     expect(mockClinVarDirect).toHaveBeenCalled();
-    expect(mockAlfa).toHaveBeenCalledWith('rs121913279', 'T', expect.any(Function));
+    expect(mockAllOfUs).toHaveBeenCalledWith('12', '25245350', 'C', 'T', expect.any(Function));
     expect(hookResult.enrichment?.clinvarSignificance).toBe('Pathogenic');
-    expect(hookResult.enrichment?.alfaAf).toBe(0.00002);
+    expect(hookResult.enrichment?.allOfUsAf).toBe(0.00002);
   });
 
   it('keeps existing path intact when transcript and codingChange are present', async () => {
-    sendMessageMock.mockImplementation((msg: any, cb: any) => {
-      cb({ success: true, data: { _id: 'NM_000492.4:c.1521_1523del' } });
+    sendMessageMock.mockImplementation((_msg: any, cb: any) => {
+      cb({ success: true, data: {} });
     });
 
     const mockClinVarDirect = vi.mocked(clinvarDirectModule.resolveClinVarDirect);
@@ -237,16 +243,13 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
     expect(hookResult.enrichment?.clinvarSignificance).toBe('Pathogenic');
   });
 
-  it('treats ClinVar direct lookup failure as non-fatal and continues to ALFA', async () => {
+  it('treats ClinVar direct lookup failure as non-fatal and continues to All of Us', async () => {
     sendMessageMock.mockImplementation((msg: any, cb: any) => {
       const url = msg.url || '';
-      if (url.includes('myvariant.info')) {
+      if (url.includes('api.genebe.net/cloud/api-public/v1/variant')) {
         cb({
           success: true,
-          data: {
-            _id: 'chr7:g.140753336A>T',
-            dbsnp: { rsid: 'rs121913529' }
-          }
+          data: { variants: [{ chr: '7', pos: 140753336, ref: 'A', alt: 'T', dbsnp: 'rs121913529' }] },
         });
       } else {
         cb({ success: true, data: {} });
@@ -256,8 +259,8 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
     const mockClinVarDirect = vi.mocked(clinvarDirectModule.resolveClinVarDirect);
     mockClinVarDirect.mockRejectedValue(new Error('Network error on ClinVar'));
 
-    const mockAlfa = vi.mocked(ncbiAlfaModule.resolveNcbiAlfa);
-    mockAlfa.mockResolvedValue({ alfaAf: 0.00005 });
+    const mockAllOfUs = vi.mocked(allOfUsModule.resolveAllOfUs);
+    mockAllOfUs.mockResolvedValue({ allOfUsAf: 0.00005 });
 
     let hookResult: any;
     function TestComponent({ parsed, enabled, build }: any) {
@@ -275,8 +278,7 @@ describe('useVariantEnrichment - pure genomic inputs run live ClinVar and ALFA (
       await hookResult.lookupInstantly(parsed, 'GRCh38');
     });
 
-    // ClinVar failed non-fatally, but ALFA still ran!
-    expect(mockAlfa).toHaveBeenCalledWith('rs121913529', 'T', expect.any(Function));
-    expect(hookResult.enrichment?.alfaAf).toBe(0.00005);
+    expect(mockAllOfUs).toHaveBeenCalledWith('7', '140753336', 'A', 'T', expect.any(Function));
+    expect(hookResult.enrichment?.allOfUsAf).toBe(0.00005);
   });
 });

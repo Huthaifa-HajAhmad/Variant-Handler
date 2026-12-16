@@ -973,9 +973,9 @@ describe('getFormattedVariant — genomic range normalization', () => {
 
 // ── Franklin + OncoKB: platform registry ─────────────────────────────────────
 
-describe('INITIAL_PLATFORMS — Franklin and OncoKB registration', () => {
-  it('registers 16 platforms with unique ids', () => {
-    expect(INITIAL_PLATFORMS).toHaveLength(16);
+describe('INITIAL_PLATFORMS — platform registry', () => {
+  it('registers 19 platforms with unique ids including All of Us, ProtVar, and dbNSFP', () => {
+    expect(INITIAL_PLATFORMS).toHaveLength(19);
     const ids = INITIAL_PLATFORMS.map((p) => p.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toContain('franklin');
@@ -986,9 +986,12 @@ describe('INITIAL_PLATFORMS — Franklin and OncoKB registration', () => {
     expect(ids).toContain('intervar');
     expect(ids).toContain('opentargets');
     expect(ids).toContain('mobidetails');
+    expect(ids).toContain('allofus');
+    expect(ids).toContain('protvar');
+    expect(ids).toContain('dbnsfp');
   });
 
-  it('declares capability requirements for the new platforms', () => {
+  it('declares capability requirements for the platforms', () => {
     const franklin = INITIAL_PLATFORMS.find((p) => p.id === 'franklin')!;
     const oncokb = INITIAL_PLATFORMS.find((p) => p.id === 'oncokb')!;
     const varsome = INITIAL_PLATFORMS.find((p) => p.id === 'varsome')!;
@@ -1003,8 +1006,14 @@ describe('INITIAL_PLATFORMS — Franklin and OncoKB registration', () => {
     expect(intervar.dataRequirements).toEqual({ coords: true });
     const opentargets = INITIAL_PLATFORMS.find((p) => p.id === 'opentargets')!;
     const mobidetails = INITIAL_PLATFORMS.find((p) => p.id === 'mobidetails')!;
+    const allofus = INITIAL_PLATFORMS.find((p) => p.id === 'allofus')!;
+    const protvar = INITIAL_PLATFORMS.find((p) => p.id === 'protvar')!;
+    const dbnsfp = INITIAL_PLATFORMS.find((p) => p.id === 'dbnsfp')!;
     expect(opentargets.dataRequirements).toEqual({ coordsOrGene: true });
     expect(mobidetails.dataRequirements).toEqual({ gene: true });
+    expect(allofus.dataRequirements).toEqual({ coordsOrGene: true });
+    expect(protvar.dataRequirements).toEqual({ coords: true });
+    expect(dbnsfp.dataRequirements).toEqual({ coords: true });
   });
 
   it('uses {{hg}} (not {{assembly}}) in the Franklin template', () => {

@@ -162,11 +162,12 @@ describe('DeepSeek v4.1 Flash Review Remediations', () => {
         cb({ success: true, data: { dna } });
         return;
       }
-      if (url.includes('/map/human/GRCh38/')) {
+      if (url.includes('api.genebe.net/cloud/api-public/v2/liftover')) {
         cb({
           success: true,
           data: {
-            mappings: [{ mapped: { seq_region_name: '7', start: 140453136, end: 140453136, strand: 1 } }],
+            status: 'RESOLVED',
+            candidates: [{ chr: 'chr7', start: 140453136, end: 140453136, strand: '+' }],
           },
         });
         return;
@@ -275,21 +276,23 @@ describe('DeepSeek v4.1 Flash Review Remediations', () => {
     expect(getReviewStars('practice guideline')).toBe(4);
 
     // L8 getEnrichmentSourceTone + formatEnrichmentSourceLabel consistency
-    const singleSourceWithStaleLegacy = { source: 'both' as const, sources: ['myvariant' as const] };
-    expect(getEnrichmentSourceTone(singleSourceWithStaleLegacy)).toBe('myvariant');
-    expect(formatEnrichmentSourceLabel(singleSourceWithStaleLegacy)).toBe('myvariant.info');
+    const singleSourceWithStaleLegacy = { source: 'both' as const, sources: ['genebe' as const] };
+    expect(getEnrichmentSourceTone(singleSourceWithStaleLegacy)).toBe('genebe');
+    expect(formatEnrichmentSourceLabel(singleSourceWithStaleLegacy)).toBe('GeneBe');
 
-    // L9 minimal refsnp projection when allele_annotations is missing
-    const malformed = {
-      primary_snapshot_data: { legacy_blob: 'huge-unwanted-payload' },
-      merged_snapshot_data: { other: 'huge' },
-      error: 'upstream partial',
+    // L9 minimal dbNSFP projection strips unused columns and tabs
+    const bloatedDbnsfp = {
+      variant: '19-14151082-T-C',
+      dataset: '5.4c',
+      tabs: {
+        basic_annotation: { rows: [{ chr: '19', 'pos(1-based)': 14151082, ref: 'T', alt: 'C', rs_dbSNP: 'rs2512696201', massive_unused_col: 'x'.repeat(2000) }] },
+        ancestry_allele: { rows: [{ Ancestral_allele: 'T' }] },
+        allele_frequency: { rows: [{ AllofUs_ALL_AC: 2, AllofUs_ALL_AN: 490466, AllofUs_ALL_AF: 0.000004078, '1000Gp3_AF': 0 }] },
+      },
     };
-    expect(
-      projectEnrichmentPayload('api.ncbi.nlm.nih.gov', '/variation/v0/refsnp/113488022', malformed),
-    ).toEqual({
-      primary_snapshot_data: { allele_annotations: [] },
-      error: 'upstream partial',
-    });
+    const projected = projectEnrichmentPayload('query.dbnsfp.org', '/data/variant/19-14151082-T-C', bloatedDbnsfp);
+    expect(projected.tabs.ancestry_allele).toBeUndefined();
+    expect(projected.tabs.basic_annotation.rows[0].massive_unused_col).toBeUndefined();
+    expect(projected.tabs.allele_frequency.rows[0].AllofUs_ALL_AF).toBe(0.000004078);
   });
 });

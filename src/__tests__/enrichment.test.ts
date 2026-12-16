@@ -14,7 +14,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   useVariantEnrichment,
-  parseApiResponse,
+  parseGeneBeVariant,
   deriveQueryKey,
   clearEnrichmentCache,
   resolveUcscSequence,
@@ -63,39 +63,83 @@ describe('deriveQueryKey — build suffix (T12)', () => {
   });
 });
 
-describe('parseApiResponse — ClinVar RCV ranking (T14)', () => {
-  it('selects the highest-starred RCV entry, not rcv[0]', () => {
+describe('parseGeneBeVariant — genome/exome selection & predictors', () => {
+  it('selects genome frequencies before exome, filters AC0 sentinels, and labels v4.1 datasets on both builds', () => {
     const data = {
-      _id: 'test',
-      clinvar: {
-        rcv: [
-          { clinical_significance: 'Uncertain significance', review_status: 'no assertion criteria provided' },
-          { clinical_significance: 'Pathogenic', review_status: 'reviewed by expert panel' },
-          { clinical_significance: 'Benign', review_status: 'criteria provided, single submitter' },
+      variants: [
+        {
+          chr: '7',
+          pos: 140753336,
+          ref: 'A',
+          alt: 'T',
+          gnomad_genomes_af: 0.001,
+          gnomad_genomes_ac: 2,
+          gnomad_genomes_an: 2000,
+          gnomad_exomes_af: 0.002,
+          revel_score: 0.931,
+          alphamissense_score: 0.992,
+          alphamissense_prediction: 'Pathogenic',
+        },
+      ],
+    };
+    const hg38 = parseGeneBeVariant(data, 'GRCh38');
+    expect(hg38.gnomadAf).toBe(0.001);
+    expect(hg38.gnomadAc).toBe(2);
+    expect(hg38.gnomadAn).toBe(2000);
+    expect(hg38.gnomadVersion).toBe('v4.1 Genome');
+    expect(hg38.revelScore).toBe(0.931);
+    expect(hg38.amScore).toBe(0.992);
+
+    const hg19 = parseGeneBeVariant(data, 'GRCh37');
+    expect(hg19.gnomadVersion).toBe('v4.1 Genome');
+  });
+
+  it('prefers nonzero exomes over genome AF=0 or genome AC0 sentinels and handles notfound', () => {
+    const zeroGenomeNonZeroExome = parseGeneBeVariant(
+      {
+        variants: [
+          {
+            chr: '7',
+            pos: 117559590,
+            ref: 'ATCT',
+            alt: 'A',
+            gnomad_genomes_af: 0,
+            gnomad_genomes_ac: 0,
+            gnomad_genomes_filter: 'AC0',
+            gnomad_exomes_af: 0.0123,
+            gnomad_exomes_ac: 18037,
+            gnomad_exomes_an: 1460116,
+          },
         ],
       },
-    };
-    const result = parseApiResponse(data, 'chr7:g.1A>T');
-    // expert panel = 3 stars > criteria provided (2) > no assertion (0)
-    expect(result.clinvarSignificance).toBe('Pathogenic');
-    expect(result.clinvarReview).toBe('reviewed by expert panel');
-  });
+      'GRCh38',
+    );
+    expect(zeroGenomeNonZeroExome.gnomadAf).toBe(0.0123);
+    expect(zeroGenomeNonZeroExome.gnomadAc).toBe(18037);
+    expect(zeroGenomeNonZeroExome.gnomadAn).toBe(1460116);
+    expect(zeroGenomeNonZeroExome.gnomadVersion).toBe('v4.1 Exome');
 
-  it('falls back to the single RCV entry when not an array', () => {
-    const data = {
-      _id: 'test',
-      clinvar: {
-        rcv: { clinical_significance: 'Likely pathogenic', review_status: 'criteria provided, multiple submitters, no conflicts' },
+    const passZeroGenomeRealExome = parseGeneBeVariant(
+      {
+        variants: [
+          {
+            chr: '7',
+            pos: 1,
+            ref: 'A',
+            alt: 'T',
+            gnomad_genomes_af: 0,
+            gnomad_genomes_ac: 0,
+            gnomad_exomes_af: 0.002,
+            gnomad_exomes_ac: 1,
+          },
+        ],
       },
-    };
-    const result = parseApiResponse(data, 'chr7:g.1A>T');
-    expect(result.clinvarSignificance).toBe('Likely pathogenic');
-  });
+      'GRCh38',
+    );
+    expect(passZeroGenomeRealExome.gnomadAf).toBe(0.002);
+    expect(passZeroGenomeRealExome.gnomadVersion).toBe('v4.1 Exome');
 
-  it('returns a none-source record for a notfound body', () => {
-    const result = parseApiResponse({ notfound: true }, 'chr7:g.1A>T');
-    expect(result.source).toBe('none');
-    expect(result.clinvarSignificance).toBeUndefined();
+    expect(parseGeneBeVariant({ notfound: true }, 'GRCh38')).toEqual({});
   });
 });
 
@@ -235,106 +279,6 @@ describe('validateRefAllele', () => {
     expect(res).not.toContain('wrong genome build');
   });
 
-  describe('parseApiResponse — gnomadAf fallback and dataset version labels', () => {
-    it('uses gnomad_genome.af.af if present and labels v3 Genome (hg38) vs v2.1 Genome (hg19)', () => {
-      const data = {
-        _id: 'chr7:g.1A>T',
-        gnomad_genome: { af: { af: 0.001 } },
-        gnomad_exome: { af: { af: 0.002 } }
-      };
-      const hg38 = parseApiResponse(data, 'chr7:g.1A>T@GRCh38', 'hg38');
-      expect(hg38.gnomadAf).toBe(0.001);
-      expect(hg38.gnomadVersion).toBe('v3 Genome');
-
-      const hg19 = parseApiResponse(data, 'chr7:g.1A>T@GRCh37', 'hg19');
-      expect(hg19.gnomadAf).toBe(0.001);
-      expect(hg19.gnomadVersion).toBe('v2.1 Genome');
-    });
-
-    it('falls back to gnomad_exome.af.af and labels v2.1 Exome if genome is missing', () => {
-      const data = {
-        _id: 'chr7:g.1A>T',
-        gnomad_exome: { af: { af: 0.002 } }
-      };
-      const result = parseApiResponse(data, 'chr7:g.1A>T@GRCh38', 'hg38');
-      expect(result.gnomadAf).toBe(0.002);
-      expect(result.gnomadVersion).toBe('v2.1 Exome');
-    });
-
-    it('returns undefined if both are missing', () => {
-      const data = {
-        _id: 'chr7:g.1A>T'
-      };
-      const result = parseApiResponse(data, 'chr7:g.1A>T');
-      expect(result.gnomadAf).toBeUndefined();
-      expect(result.gnomadVersion).toBeUndefined();
-    });
-  });
-
-  describe('parseApiResponse — canonical UniProt prioritization for AlphaMissense and REVEL', () => {
-    it('prioritizes canonical UniProt accession without dash suffix for AlphaMissense and REVEL arrays', () => {
-      const data = {
-        _id: 'chr2:g.10815934C>T',
-        dbnsfp: {
-          uniprot: [
-            { acc: 'Q9BSC4-2' },
-            { acc: 'Q9BSC4' }
-          ],
-          revel: {
-            score: [0.12, 0.94]
-          },
-          alphamissense: {
-            score: [0.7501, 0.922],
-            pred: ['B', 'P']
-          }
-        }
-      };
-      const result = parseApiResponse(data, 'chr2:g.10815934C>T');
-      expect(result.revelScore).toBe(0.94);
-      expect(result.amScore).toBe(0.922);
-      expect(result.amPred).toBe('P');
-    });
-
-    it('falls back to the first entry if no canonical accession is found', () => {
-      const data = {
-        _id: 'chr2:g.10815934C>T',
-        dbnsfp: {
-          uniprot: [
-            { acc: 'Q9BSC4-2' },
-            { acc: 'Q9BSC4-3' }
-          ],
-          alphamissense: {
-            score: [0.7501, 0.922],
-            pred: ['B', 'P']
-          }
-        }
-      };
-      const result = parseApiResponse(data, 'chr2:g.10815934C>T');
-      expect(result.amScore).toBe(0.7501);
-    });
-
-    it('falls back to mutpred.accession if uniprot and uniprot_acc are missing', () => {
-      const data = {
-        _id: 'chr2:g.10815934C>T',
-        dbnsfp: {
-          mutpred: {
-            accession: [
-              'Q9BSC4-2',
-              'Q9BSC4'
-            ]
-          },
-          alphamissense: {
-            score: [0.7501, 0.922],
-            pred: ['P', 'P']
-          }
-        }
-      };
-      const result = parseApiResponse(data, 'chr2:g.10815934C>T');
-      expect(result.amScore).toBe(0.922);
-      expect(result.amPred).toBe('P');
-    });
-  });
-
   describe('useVariantEnrichment hook — instant lookup & abort', () => {
     it('dispatches exact concurrent wave-1 providers and cancels every pending request 1:1 on instant switch', async () => {
       (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -355,7 +299,7 @@ describe('validateRefAllele', () => {
           return;
         }
         delayPromise.then(() => {
-          cb({ success: true, data: { _id: msg.url } });
+          cb({ success: true, data: {} });
         });
       });
 
@@ -385,12 +329,16 @@ describe('validateRefAllele', () => {
       const wave1Urls = sendMessageMock.mock.calls
         .filter((c: any[]) => c[0]?.type === 'FETCH_VARIANT_ENRICHMENT')
         .map((c: any[]) => c[0].url as string);
-      expect(wave1Urls.length).toBe(6);
+      expect(wave1Urls.length).toBe(10);
       expect(wave1Urls.some((u) => u.includes('api.genome.ucsc.edu/getData/sequence'))).toBe(true);
-      expect(wave1Urls.some((u) => u.includes('myvariant.info/v1/variant/'))).toBe(true);
-      expect(wave1Urls.some((u) => u.includes('/vep/homo_sapiens/region/'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('api.genebe.net/cloud/api-public/v1/variant'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('rest.variantvalidator.org/VariantValidator/'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('www.ebi.ac.uk/ProtVar/api/mapping'))).toBe(true);
       expect(wave1Urls.some((u) => u.includes('gnomadExomesVariantsV4_1'))).toBe(true);
       expect(wave1Urls.some((u) => u.includes('gnomadGenomesVariantsV4_1'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('track=cadd1_7_'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('public.api.researchallofus.org/v1/genomics/search-variants'))).toBe(true);
+      expect(wave1Urls.some((u) => u.includes('query.dbnsfp.org/data/variant/'))).toBe(true);
       expect(wave1Urls.some((u) => u.includes('eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi'))).toBe(true);
 
       // Pastes next coordinates, cancels every active wave-1 request, and starts new query instantly
