@@ -499,6 +499,7 @@ if (isContextValid()) {
             mode: 'variant',
             value: formatted,
             genomeBuild: message.genomeBuild,
+            clinvarFields: message.clinvarFields,
           });
           if (ncbiRes.handled) {
             sendResponse({ success: ncbiRes.success });

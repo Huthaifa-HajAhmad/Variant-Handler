@@ -32,6 +32,8 @@ export interface EnrichmentData {
   clinvarSignificance?: string;
   clinvarReview?: string;
   rcvAccession?: string;       // RCV accession from ClinVar direct (R2)
+  clinvarVariationId?: string; // ClinVar numeric Variation ID (VCV uid)
+  vcvAccession?: string;       // ClinVar VCV accession (e.g. VCV002244506)
   hgvsg?: string;         // HGVSg from API (may backfill coordinates)
   proteinChange?: string; // HGVSp resolved live
   proteinNote?: string;   // Alternative isoform explanation note if canonical has no impact

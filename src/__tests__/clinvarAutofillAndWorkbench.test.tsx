@@ -7,7 +7,10 @@ import {
   INITIAL_PLATFORMS,
   buildPlatformUrl,
   formatAutofillVariantForPlatform,
+  toRefSeqGenomicHgvs,
 } from '../lib/parser';
+import { extractHgvsgFromVepRecord, reverseComplementDna } from '../hooks/useVariantEnrichment';
+import LiveEnrichmentDetailsCard from '../components/workbench/LiveEnrichmentDetailsCard';
 import { getPlatformUnavailableActionInfo } from '../lib/platformActionHelper';
 import { resolveActualGeneSymbol, formatMobiDetailsPayload } from '../utils/variantUtils';
 import { findClinVarInputs, fillNCBIForm } from '../content/clinvarForm';
@@ -153,17 +156,34 @@ describe('ClinVar multi-field form autofill & NCBI builders', () => {
     expect(inputs.gene).toBeUndefined();
   });
 
-  it('builds gnomAD-style ClinVar search URLs and Entrez CPOS/rsID dbSNP URLs', () => {
+  it('builds RefSeq NC_ ClinVar Entrez URLs, direct /variation/ links, and Entrez CPOS/rsID dbSNP URLs', () => {
     const clinvar = INITIAL_PLATFORMS.find((p) => p.id === 'clinvar')!;
     const dbsnp = INITIAL_PLATFORMS.find((p) => p.id === 'dbsnp')!;
 
+    expect(toRefSeqGenomicHgvs('19', '14151082', 'T', 'C', 'GRCh38')).toBe('NC_000019.10:g.14151082T>C');
+    expect(toRefSeqGenomicHgvs('19', '14157289', 'G', 'C', 'GRCh37')).toBe('NC_000019.9:g.14157289G>C');
+
     const parsedDash = parseVariant('19-14157289-G-C');
     expect(buildPlatformUrl(parsedDash, clinvar, 'GRCh38')).toBe(
-      'https://www.ncbi.nlm.nih.gov/clinvar/search/?variant=19-14157289-G-C&assembly=GRCh38&vh_clear_filters=true',
+      'https://www.ncbi.nlm.nih.gov/clinvar/?term=NC_000019.10%3Ag.14157289G%3EC&vh_clear_filters=true',
     );
     expect(buildPlatformUrl(parsedDash, clinvar, 'GRCh37')).toBe(
-      'https://www.ncbi.nlm.nih.gov/clinvar/search/?variant=19-14157289-G-C&assembly=GRCh37&vh_clear_filters=true',
+      'https://www.ncbi.nlm.nih.gov/clinvar/?term=NC_000019.9%3Ag.14157289G%3EC&vh_clear_filters=true',
     );
+
+    const parsedHgvsC = parseVariant('NM_014921.5(ADGRL1):c.4201A>G');
+    expect(parsedHgvsC.transcript).toBe('NM_014921.5');
+    expect(parsedHgvsC.geneSymbol).toBe('ADGRL1');
+    expect(parsedHgvsC.codingChange).toBe('c.4201A>G');
+    expect(buildPlatformUrl(parsedHgvsC, clinvar, 'GRCh38', { clinvarVariationId: '2244506' })).toBe(
+      'https://www.ncbi.nlm.nih.gov/clinvar/variation/2244506/',
+    );
+    expect(
+      buildPlatformUrl(parsedHgvsC, clinvar, 'GRCh38', {
+        hgvsg: 'chr19:g.14151082T>C',
+        geneSymbol: 'ADGRL1',
+      }),
+    ).toBe('https://www.ncbi.nlm.nih.gov/clinvar/?term=NM_014921.5%3Ac.4201A%3EG&vh_clear_filters=true');
 
     const ncParsed = parseVariant('NC_000007.14:g.117559590A>G');
     expect(buildPlatformUrl(ncParsed, clinvar, 'GRCh38')).toContain('term=NC_000007.14%3Ag.117559590A%3EG');
@@ -193,9 +213,35 @@ describe('ClinVar multi-field form autofill & NCBI builders', () => {
       hgvsg: 'chr19:g.14157289G>C',
     };
 
-    expect(
-      formatAutofillVariantForPlatform(parsedDash, clinvar, 'GRCh38', enrichment, '19-14157289-G-C').formatted,
-    ).toBe('19-14157289-G-C');
+    const clinvarEnriched = formatAutofillVariantForPlatform(
+      parsedDash,
+      clinvar,
+      'GRCh38',
+      enrichment,
+      '19-14157289-G-C',
+    );
+    expect(clinvarEnriched.formatted).toBe('NM_014921.5:c.2707C>G');
+    expect(clinvarEnriched.clinvarFields).toEqual({
+      variant: 'c.2707C>G',
+      gene: 'ADGRL1',
+      location: '',
+    });
+
+    const clinvarOffline = formatAutofillVariantForPlatform(parsedDash, clinvar, 'GRCh38', null, '19-14157289-G-C');
+    expect(clinvarOffline.directUrl).toBe(
+      'https://www.ncbi.nlm.nih.gov/clinvar/?term=NC_000019.10%3Ag.14157289G%3EC',
+    );
+
+    const clinvarDirectHit = formatAutofillVariantForPlatform(
+      parsedDash,
+      clinvar,
+      'GRCh38',
+      { clinvarVariationId: '2244506', vcvAccession: 'VCV002244506' },
+      '19-14157289-G-C',
+    );
+    expect(clinvarDirectHit.directUrl).toBe('https://www.ncbi.nlm.nih.gov/clinvar/variation/2244506/');
+    expect(clinvarDirectHit.formatted).toBe('VCV002244506');
+
     expect(
       formatAutofillVariantForPlatform(parsedDash, dbsnp, 'GRCh38', enrichment, '19-14157289-G-C').formatted,
     ).toBe('19[CHR] AND 14157289[CPOS]');
@@ -215,6 +261,65 @@ describe('ClinVar multi-field form autofill & NCBI builders', () => {
     expect(ivPayload.effectiveParsed.position).toBe('140753336');
     expect(ivPayload.effectiveParsed.ref).toBe('A');
     expect(ivPayload.effectiveParsed.alt).toBe('T');
+  });
+
+  it('fills ClinVar 3-box form via clinvarFields (separating GENE and c. change) without [VARNAME] full-HGVS failures', () => {
+    document.body.innerHTML = CLINVAR_SEARCH_HTML;
+    const inputs = findClinVarInputs(document);
+    const res = fillNCBIForm({
+      mode: 'variant',
+      value: 'NM_014921.5:c.4201A>G',
+      clinvarFields: { variant: 'c.4201A>G', gene: 'ADGRL1', location: '' },
+      genomeBuild: 'GRCh38',
+      doc: document,
+      pathname: '/clinvar/search/',
+      origin: 'https://www.ncbi.nlm.nih.gov',
+    });
+
+    expect(res.handled).toBe(true);
+    expect(res.success).toBe(true);
+    expect(inputs.variant?.value).toBe('c.4201A>G');
+    expect(inputs.gene?.value).toBe('ADGRL1');
+    expect(inputs.location?.value).toBe('');
+  });
+
+  it('reverse-complements minus-strand VEP transcript alleles and prefers vcf_string on SNVs', () => {
+    expect(reverseComplementDna('ACGTN')).toBe('NACGT');
+    expect(
+      extractHgvsgFromVepRecord({
+        seq_region_name: '19',
+        start: 14151082,
+        end: 14151082,
+        strand: -1,
+        allele_string: 'A/G',
+        vcf_string: '19-14151082-T-C',
+      }),
+    ).toBe('chr19:g.14151082T>C');
+
+    // Minus-strand fallback without vcf_string (SNV + MNV + insertion)
+    expect(
+      extractHgvsgFromVepRecord({
+        seq_region_name: '19',
+        start: 14151082,
+        end: 14151082,
+        strand: -1,
+        allele_string: 'A/G',
+      }),
+    ).toBe('chr19:g.14151082T>C');
+
+    expect(
+      extractHgvsgFromVepRecord({
+        seq_region_name: '7',
+        start: 140753336,
+        end: 140753337,
+        strand: -1,
+        allele_string: 'GT/AA',
+      }),
+    ).toBe('chr7:g.140753336_140753337AC>TT');
+
+    // Ignores genome build annotations in parentheses rather than misidentifying them as genes
+    const buildAnnotated = parseVariant('NM_000277.3(GRCh38):c.1222C>T');
+    expect(buildAnnotated.geneSymbol).toBe('PAH'); // via transcript table, not 'GRCh38'
   });
 
   it('resolves only genuine gene symbols (never chr19 or dbSNP)', () => {
@@ -332,5 +437,37 @@ describe('Source attribution badge & VCF coordinate highlighting', () => {
     `;
     const el = findMatchingVariantElement(document.body, '', ['NM_014921.5:c.2707C>G', 'c.2707C>G']);
     expect(el?.closest('tr')?.id).toBe('row-match');
+  });
+
+  it('keeps gnomAD (AC/AN) showing "Not found in gnomAD" when only NCBI ALFA fails', async () => {
+    await act(async () => {
+      root.render(
+        <LiveEnrichmentDetailsCard
+          enrichment={{
+            source: 'both',
+            sources: ['ensembl', 'clinvar'],
+            geneSymbol: 'ADGRL1',
+            rsId: 'rs2512696201',
+            clinvarSignificance: 'Uncertain significance',
+            clinvarReview: 'criteria provided, single submitter',
+            fetchedAt: Date.now(),
+            providerStatus: {
+              myvariant: 'ok',
+              vep: 'ok',
+              clinvar: 'ok',
+              gnomadV4: 'ok',
+              alfa: 'error',
+            },
+          }}
+          enrichmentLoading={false}
+          isLight={true}
+          copiedId={null}
+          handleCopyValue={() => {}}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain('Not found in gnomAD');
+    expect(container.textContent).not.toContain('Unavailable — refresh to retry');
   });
 });

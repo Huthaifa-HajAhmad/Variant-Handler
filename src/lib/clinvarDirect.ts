@@ -31,6 +31,10 @@ export interface ClinVarDirectResult {
   rsId?: string;
   /** True when a ClinVar record exists but has no germline classification. */
   foundUnclassified?: boolean;
+  /** ClinVar numeric Variation ID (VCV uid), e.g. "2244506". */
+  clinvarVariationId?: string;
+  /** Canonical VCV accession from esummary, e.g. "VCV002244506". */
+  vcvAccession?: string;
   /** Extracted canonical c. coding sequence change (e.g. c.4135_4137del). */
   codingChange?: string;
   /** Extracted canonical p. protein alteration (e.g. p.Thr1379del). */
@@ -38,6 +42,8 @@ export interface ClinVarDirectResult {
 }
 
 interface ClinVarEsSummaryRecord {
+  uid?: string;
+  accession?: string;
   title?: string;
   germline_classification?: { description?: string; review_status?: string };
   clinical_impact_classification?: { description?: string };
@@ -305,6 +311,7 @@ export async function fetchClinVarSummary(
 
   const targetAssembly = build === 'GRCh37' ? 'GRCh37' : 'GRCh38';
   let rec: ClinVarEsSummaryRecord | undefined;
+  let matchedId = '';
   for (const cid of candidateIds) {
     const candidateRec: ClinVarEsSummaryRecord | undefined = data?.result?.[cid];
     if (!candidateRec) continue;
@@ -312,11 +319,19 @@ export async function fetchClinVarSummary(
       continue;
     }
     rec = candidateRec;
+    matchedId = cid;
     break;
   }
   if (!rec) return {};
 
   const result: ClinVarDirectResult = {};
+  const uidRaw = (typeof rec.uid === 'string' && rec.uid) || matchedId;
+  if (/^\d+$/.test(uidRaw)) {
+    result.clinvarVariationId = uidRaw;
+  }
+  if (typeof rec.accession === 'string' && /^VCV\d+/i.test(rec.accession)) {
+    result.vcvAccession = rec.accession;
+  }
 
   // Extract c. coding change and p. protein alteration from title if present
   if (typeof rec.title === 'string' && rec.title) {

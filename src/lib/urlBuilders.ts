@@ -5,12 +5,72 @@ import { normaliseAlleles } from '../utils/normalize';
 import { lookupGeneSymbol } from './geneSymbols';
 import { formatOneLetterProtein } from './aminoAcids';
 
+export type BuilderEnrichmentContext = {
+  geneSymbol?: string;
+  rsId?: string;
+  hgvsg?: string;
+  proteinChange?: string;
+  codingChange?: string;
+  transcript?: string;
+  clinvarVariationId?: string;
+  vcvAccession?: string;
+} | null;
+
 export type PlatformUrlBuilder = (
   parsed: ParsedVariant,
   adapter: PlatformAdapter,
   build: GenomeBuild,
-  enrichment?: { geneSymbol?: string; rsId?: string; hgvsg?: string; proteinChange?: string; codingChange?: string; transcript?: string } | null,
+  enrichment?: BuilderEnrichmentContext,
 ) => string | null;
+
+const REFSEQ_NC_BY_BUILD: Record<GenomeBuild, Record<string, string>> = {
+  GRCh38: {
+    '1': 'NC_000001.11', '2': 'NC_000002.12', '3': 'NC_000003.12', '4': 'NC_000004.12',
+    '5': 'NC_000005.10', '6': 'NC_000006.12', '7': 'NC_000007.14', '8': 'NC_000008.11',
+    '9': 'NC_000009.12', '10': 'NC_000010.11', '11': 'NC_000011.10', '12': 'NC_000012.12',
+    '13': 'NC_000013.11', '14': 'NC_000014.9', '15': 'NC_000015.10', '16': 'NC_000016.10',
+    '17': 'NC_000017.11', '18': 'NC_000018.10', '19': 'NC_000019.10', '20': 'NC_000020.11',
+    '21': 'NC_000021.9', '22': 'NC_000022.11', 'X': 'NC_000023.11', 'Y': 'NC_000024.10',
+    'MT': 'NC_012920.1',
+  },
+  GRCh37: {
+    '1': 'NC_000001.10', '2': 'NC_000002.11', '3': 'NC_000003.11', '4': 'NC_000004.11',
+    '5': 'NC_000005.9', '6': 'NC_000006.11', '7': 'NC_000007.13', '8': 'NC_000008.10',
+    '9': 'NC_000009.11', '10': 'NC_000010.10', '11': 'NC_000011.9', '12': 'NC_000012.11',
+    '13': 'NC_000013.10', '14': 'NC_000014.8', '15': 'NC_000015.9', '16': 'NC_000016.9',
+    '17': 'NC_000017.10', '18': 'NC_000018.9', '19': 'NC_000019.9', '20': 'NC_000020.10',
+    '21': 'NC_000021.8', '22': 'NC_000022.10', 'X': 'NC_000023.10', 'Y': 'NC_000024.9',
+    'MT': 'NC_012920.1',
+  },
+};
+
+/**
+ * Converts genomic SNV/MNV coordinates and alleles to NCBI RefSeq `NC_` HGVSg
+ * (e.g. `NC_000019.10:g.14151082T>C`) for assembly-exact ClinVar Entrez search.
+ */
+export function toRefSeqGenomicHgvs(
+  chrom: string,
+  pos: string,
+  ref: string,
+  alt: string,
+  build: GenomeBuild,
+): string | null {
+  const normChr = chrom.trim().replace(/^chr/i, '').toUpperCase();
+  const key = normChr === 'M' ? 'MT' : normChr;
+  const acc = REFSEQ_NC_BY_BUILD[build]?.[key];
+  if (!acc || !/^\d+$/.test(pos)) return null;
+  const uRef = ref.toUpperCase();
+  const uAlt = alt.toUpperCase();
+  if (!isConcreteBase(uRef) || !isConcreteBase(uAlt)) return null;
+  if (uRef.length === 1 && uAlt.length === 1) {
+    return `${acc}:g.${pos}${uRef}>${uAlt}`;
+  }
+  if (uRef.length === uAlt.length && uRef.length > 1) {
+    const end = Number(pos) + uRef.length - 1;
+    return `${acc}:g.${pos}_${end}delins${uAlt}`;
+  }
+  return null;
+}
 
 export const gnomadBuilder: PlatformUrlBuilder = (parsed, adapter, build, enrichment) => {
   const chrom = parsed.chromosome ?? '';
@@ -106,6 +166,11 @@ export const alphamissenseBuilder: PlatformUrlBuilder = (parsed, adapter, build,
 };
 
 export const clinvarBuilder: PlatformUrlBuilder = (parsed, adapter, build, enrichment) => {
+  // 1. Direct canonical ClinVar record when live ClinVar resolved a VCV uid
+  if (enrichment?.clinvarVariationId && /^\d+$/.test(enrichment.clinvarVariationId)) {
+    return `https://www.ncbi.nlm.nih.gov/clinvar/variation/${enrichment.clinvarVariationId}/`;
+  }
+
   const chrom = parsed.chromosome ?? '';
   const pos = parsed.position ?? '';
   const ref = parsed.ref ?? '';
@@ -118,7 +183,7 @@ export const clinvarBuilder: PlatformUrlBuilder = (parsed, adapter, build, enric
   const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(pos, ref, alt);
   const normChrom = chrom === 'M' ? 'MT' : chrom;
 
-  // Preserve explicit RefSeq NC_ genomic notation when supplied by the user.
+  // 2. Preserve explicit RefSeq NC_ genomic notation when supplied by the user
   const userSuppliedNc =
     parsed.transcript?.toUpperCase().startsWith('NC_') && parsed.codingChange
       ? `${parsed.transcript}:${parsed.codingChange}`
@@ -127,25 +192,39 @@ export const clinvarBuilder: PlatformUrlBuilder = (parsed, adapter, build, enric
     return `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(userSuppliedNc)}&vh_clear_filters=true`;
   }
 
-  // ClinVar's web search rejects UCSC-prefixed chrN:g. notation with 0 results,
-  // whereas gnomAD-style chrom-pos-ref-alt + assembly= on /clinvar/search/ is
-  // ClinVar's documented canonical genomic search syntax.
-  if (normChrom && nPos && isConcreteBase(nRef) && isConcreteBase(nAlt)) {
-    const gnomadVariant = `${normChrom}-${nPos}-${nRef}-${nAlt}`;
-    return `https://www.ncbi.nlm.nih.gov/clinvar/search/?variant=${encodeURIComponent(gnomadVariant)}&assembly=${encodeURIComponent(build)}&vh_clear_filters=true`;
-  }
-
+  // 3. Preserve explicit transcript coding change when user entered NM_/NR_/ENST:c.
   const fullHgvsC =
     parsed.transcript && !parsed.transcript.toUpperCase().startsWith('NC_') && parsed.codingChange
       ? `${parsed.transcript}:${parsed.codingChange}`
       : '';
-  // Gene-prefixed c. notation whose gene has no curated default transcript
-  // (e.g. `ATM:c.5000A>G`): keep the variant in the query instead of degrading
-  // to a gene-wide search.
-  const geneCodingTerm = !fullHgvsC && gene && parsed.codingChange ? `${gene} ${parsed.codingChange}` : '';
+  if (fullHgvsC) {
+    return `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(fullHgvsC)}&vh_clear_filters=true`;
+  }
+
+  // 4. Genomic SNV/MNV -> assembly-exact RefSeq NC_ HGVSg on `/clinvar/?term=`
+  // (avoids `/clinvar/search/?variant=19-pos-ref-alt` hyphen-splitting & `[VARNAME]` 0-hit bugs)
+  if (normChrom && nPos && isConcreteBase(nRef) && isConcreteBase(nAlt)) {
+    const refSeqHgvsG = toRefSeqGenomicHgvs(normChrom, nPos, nRef, nAlt, build);
+    if (refSeqHgvsG) {
+      return `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(refSeqHgvsG)}&vh_clear_filters=true`;
+    }
+  }
+
+  // 5. Enriched HGVSc or genomic VCF indel Entrez positional query
+  if (hgvsc) {
+    return `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(hgvsc)}&vh_clear_filters=true`;
+  }
+  if (normChrom && nPos && isConcreteBase(nRef) && isConcreteBase(nAlt)) {
+    const posField = build === 'GRCh37' ? 'C37' : 'CHRPOS38';
+    const indelQuery = `${normChrom}[CHR] AND (${nPos}[${posField}] OR ${Number(nPos) + 1}[${posField}])`;
+    return `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(indelQuery)}&vh_clear_filters=true`;
+  }
+
+  // 6. Fallback identifiers (gene-prefixed c., rsID, protein change, gene filter)
+  const geneCodingTerm = gene && parsed.codingChange ? `${gene} ${parsed.codingChange}` : '';
   const ncFromEnrichment = hgvsg && /^NC_\d+/i.test(hgvsg) ? hgvsg : '';
 
-  const variantTerm = fullHgvsC || hgvsc || ncFromEnrichment || rsId || geneCodingTerm || hgvsp;
+  const variantTerm = ncFromEnrichment || rsId || geneCodingTerm || hgvsp;
   if (variantTerm) {
     let queryTerm = variantTerm;
     if (variantTerm === hgvsp && gene) {
@@ -490,7 +569,7 @@ export function buildPlatformUrl(
   parsed: ParsedVariant,
   adapter: PlatformAdapter,
   build: GenomeBuild = DEFAULT_BUILD,
-  enrichment?: { geneSymbol?: string; rsId?: string; hgvsg?: string; proteinChange?: string; codingChange?: string; transcript?: string } | null,
+  enrichment?: BuilderEnrichmentContext,
 ): string | null {
   const missingReason = getMissingDataReason(parsed, adapter, enrichment);
   if (missingReason) return null;
@@ -511,21 +590,29 @@ export function buildPlatformUrl(
  * the enrichment-merged variant so coordinate forms (InterVar, etc.) work when
  * coords were resolved asynchronously.
  */
+export interface ClinVarMultiFieldPayload {
+  variant?: string;
+  gene?: string;
+  location?: string;
+}
+
+export interface AutofillVariantPlatformResult {
+  formatted: string;
+  effectiveParsed: ParsedVariant;
+  effectiveBuild: GenomeBuild;
+  autofillMode: 'variant' | 'gene';
+  clinvarFields?: ClinVarMultiFieldPayload;
+  directUrl?: string;
+}
+
 export function formatAutofillVariantForPlatform(
   rawParsed: ParsedVariant,
   adapter: PlatformAdapter | undefined,
   build: GenomeBuild,
-  enrichment?: {
-    geneSymbol?: string;
-    rsId?: string;
-    hgvsg?: string;
-    proteinChange?: string;
-    codingChange?: string;
-    transcript?: string;
-  } | null,
+  enrichment?: BuilderEnrichmentContext,
   activeInput = '',
   targetHostname?: string,
-): { formatted: string; effectiveParsed: ParsedVariant; effectiveBuild: GenomeBuild; autofillMode: 'variant' | 'gene' } {
+): AutofillVariantPlatformResult {
   const merged = mergeResolvedGenomic(rawParsed, enrichment);
   const effectiveParsed: ParsedVariant = {
     ...merged,
@@ -569,32 +656,55 @@ export function formatAutofillVariantForPlatform(
 
   let formatted = '';
   let autofillMode: 'variant' | 'gene' = 'variant';
+  let clinvarFields: ClinVarMultiFieldPayload | undefined;
+  let directUrl: string | undefined;
+
   switch (adapter?.id) {
     case 'clinvar': {
+      if (enrichment?.clinvarVariationId && /^\d+$/.test(enrichment.clinvarVariationId)) {
+        directUrl = `https://www.ncbi.nlm.nih.gov/clinvar/variation/${enrichment.clinvarVariationId}/`;
+        formatted = enrichment.vcvAccession || `VCV${enrichment.clinvarVariationId.padStart(9, '0')}`;
+        break;
+      }
+
       const userSuppliedNc =
         rawParsed.transcript?.toUpperCase().startsWith('NC_') && rawParsed.codingChange
           ? `${rawParsed.transcript}:${rawParsed.codingChange}`
           : '';
       if (userSuppliedNc) {
         formatted = userSuppliedNc;
+        directUrl = `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(userSuppliedNc)}`;
+      } else if (effectiveParsed.codingChange?.startsWith('c.') && gene) {
+        // On ClinVar's 3-box `/clinvar/search/` form, separating gene and short c. change
+        // compiles to `GENE[GENE] AND c.XXX[VARNAME]` (bypassing full-HGVS `[VARNAME]` 0-hits).
+        clinvarFields = { variant: effectiveParsed.codingChange, gene, location: '' };
+        formatted = hgvsC || `${gene} ${effectiveParsed.codingChange}`;
+      } else if (hgvsp && gene) {
+        clinvarFields = { variant: hgvsp, gene, location: '' };
+        formatted = `${gene} ${hgvsp}`;
       } else if (hasConcreteGenomic) {
-        formatted = `${normChrom}-${nPos}-${nRef}-${nAlt}`;
-      } else {
-        const specificTerm =
-          hgvsC ||
-          rsId ||
-          geneCodingTerm ||
-          (hgvsp ? (gene ? `${gene} ${hgvsp}` : hgvsp) : '');
-        if (specificTerm) {
-          formatted = specificTerm;
-        } else if (gene) {
-          // Gene-only / CNV shorthands (e.g. ERBB2 amplification) must target
-          // ClinVar's dedicated `gene` field rather than poisoning `variant`.
-          formatted = gene;
-          autofillMode = 'gene';
-        } else {
-          formatted = cleanRaw;
+        const refSeqHgvsG = toRefSeqGenomicHgvs(normChrom, nPos, nRef, nAlt, effectiveBuild);
+        const posField = effectiveBuild === 'GRCh37' ? 'C37' : 'CHRPOS38';
+        formatted = refSeqHgvsG || `${normChrom}[CHR] AND ${nPos}[${posField}]`;
+        clinvarFields = { variant: '', gene: '', location: `chr${normChrom}:${nPos}` };
+        if (refSeqHgvsG) {
+          directUrl = `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(refSeqHgvsG)}`;
         }
+      } else if (hgvsC || rsId) {
+        formatted = hgvsC || rsId!;
+        directUrl = `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(formatted)}`;
+      } else if (geneCodingTerm) {
+        formatted = geneCodingTerm;
+        directUrl = `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(geneCodingTerm)}`;
+      } else if (hgvsp) {
+        formatted = hgvsp;
+      } else if (gene) {
+        // Gene-only / CNV shorthands (e.g. ERBB2 amplification) must target
+        // ClinVar's dedicated `gene` field rather than poisoning `variant`.
+        formatted = gene;
+        autofillMode = 'gene';
+      } else {
+        formatted = cleanRaw;
       }
       break;
     }
@@ -686,5 +796,12 @@ export function formatAutofillVariantForPlatform(
     }
   }
 
-  return { formatted, effectiveParsed, effectiveBuild, autofillMode };
+  return {
+    formatted,
+    effectiveParsed,
+    effectiveBuild,
+    autofillMode,
+    ...(clinvarFields ? { clinvarFields } : {}),
+    ...(directUrl ? { directUrl } : {}),
+  };
 }

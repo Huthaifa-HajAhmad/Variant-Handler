@@ -34,7 +34,7 @@ export const GENOMIC_REGEXES = [
  * Supports transcript or gene symbol prefix, e.g. PAH:c.1222C>T or PAH c.1222C>T
  */
 export const CODING_TRANSCRIPT_REGEX =
-  /^(?:((?:ENST|NM_|NR_|NC_|XM_|XR_|NP_|LRG_)\d+(?:\.\d+)?)(?:\s*\([A-Za-z0-9_-]+\))?|([A-Za-z0-9_-]+))\s*[:\s]\s*(?:(?:c\.|(?<=[Nn][Cc]_)[Gg]\.)\s*([0-9_+\-*a-zA-Z0-9>]+)|([0-9+\-*][0-9_+\-*a-zA-Z0-9>]*))(?:\s*\(\s*(p\.[A-Za-z0-9_()]+)\s*\))?$/i;
+  /^(?:((?:ENST|NM_|NR_|NC_|XM_|XR_|NP_|LRG_)\d+(?:\.\d+)?)(?:\s*\(([A-Za-z0-9_-]+)\))?|([A-Za-z0-9_-]+))\s*[:\s]\s*(?:(?:c\.|(?<=[Nn][Cc]_)[Gg]\.)\s*([0-9_+\-*a-zA-Z0-9>]+)|([0-9+\-*][0-9_+\-*a-zA-Z0-9>]*))(?:\s*\(\s*(p\.[A-Za-z0-9_()]+)\s*\))?$/i;
 
 /**
  * HGVSp protein-only regex.
@@ -45,4 +45,4 @@ export const CODING_TRANSCRIPT_REGEX =
  * which backtrack catastrophically on long unmatched tokens.
  */
 export const PROTEIN_REGEX =
-  /^(?:(?:((?:ENST|NM_|NR_|NC_|XM_|XR_|NP_|LRG_)\d+(?:\.\d+)?)(?:\s*\([A-Za-z0-9_-]+\))?|([A-Za-z0-9_-]+))\s*[:\s]\s*)?(?:p\.\s*(\(?[A-Za-z0-9_*?()]+\)?)|((?:Ala|Arg|Asn|Asp|Cys|Gln|Glu|Gly|His|Ile|Leu|Lys|Met|Phe|Pro|Ser|Thr|Trp|Tyr|Val|Ter|[\*A-Z])\d+[0-9_()a-zA-Z*?]*))$/i;
+  /^(?:(?:((?:ENST|NM_|NR_|NC_|XM_|XR_|NP_|LRG_)\d+(?:\.\d+)?)(?:\s*\(([A-Za-z0-9_-]+)\))?|([A-Za-z0-9_-]+))\s*[:\s]\s*)?(?:p\.\s*(\(?[A-Za-z0-9_*?()]+\)?)|((?:Ala|Arg|Asn|Asp|Cys|Gln|Glu|Gly|His|Ile|Leu|Lys|Met|Phe|Pro|Ser|Thr|Trp|Tyr|Val|Ter|[\*A-Z])\d+[0-9_()a-zA-Z*?]*))$/i;

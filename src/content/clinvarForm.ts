@@ -15,10 +15,17 @@ export interface ClinVarFormInputs {
   term?: HTMLInputElement;
 }
 
+export interface ClinVarMultiFieldValues {
+  variant?: string;
+  gene?: string;
+  location?: string;
+}
+
 export interface NcbiAutofillOptions {
   mode: 'variant' | 'gene';
   value: string;
   genomeBuild?: string;
+  clinvarFields?: ClinVarMultiFieldValues;
   doc?: Document;
   pathname?: string;
   origin?: string;
@@ -281,6 +288,34 @@ export function fillNCBIForm(options: NcbiAutofillOptions): NcbiAutofillResult {
   const trimmed = options.value.trim();
 
   if (options.mode === 'variant') {
+    if (options.clinvarFields && (inputs.variant || inputs.gene || inputs.location)) {
+      const targetScope = (inputs.variant || inputs.gene || inputs.location)!;
+      const vVal = options.clinvarFields.variant ?? '';
+      const gVal = options.clinvarFields.gene ?? '';
+      const lVal = options.clinvarFields.location ?? '';
+      if (inputs.variant) setNativeInputValue(inputs.variant, vVal);
+      if (inputs.gene) setNativeInputValue(inputs.gene, gVal);
+      if (inputs.location) setNativeInputValue(inputs.location, lVal);
+      syncClinVarAssembly(targetScope.form ?? doc, options.genomeBuild);
+      if (targetScope.form) {
+        return { handled: true, success: true, submitForm: targetScope.form };
+      }
+      if (isClinVarPath) {
+        const assembly = options.genomeBuild === 'GRCh37' ? 'GRCh37' : 'GRCh38';
+        const params = new URLSearchParams();
+        params.set('variant', vVal);
+        params.set('gene', gVal);
+        params.set('location', lVal);
+        params.set('assembly', assembly);
+        return {
+          handled: true,
+          success: true,
+          navigateUrl: `${origin}/clinvar/search/?${params.toString()}`,
+        };
+      }
+      return { handled: true, success: false };
+    }
+
     if (inputs.variant) {
       if (inputs.gene) setNativeInputValue(inputs.gene, '');
       if (inputs.location) setNativeInputValue(inputs.location, '');

@@ -15,7 +15,7 @@ function normaliseTabUrl(url?: string): string {
   try {
     const parsed = new URL(url);
     const path = parsed.pathname.replace(/\/somatic\//, '/').replace(/\/+$/, '');
-    return `${parsed.hostname}${path}`.toLowerCase();
+    return `${parsed.hostname}${path}${parsed.search}`.toLowerCase();
   } catch {
     return url.toLowerCase();
   }
@@ -137,7 +137,14 @@ export function useActiveTabIntegration({
         const parsedUrl = new URL(activeTab.url);
         const adapter = findPlatformForUrl(parsedUrl, INITIAL_PLATFORMS);
         const currentEnrichment = enrichmentRef.current;
-        const { formatted, effectiveParsed, effectiveBuild, autofillMode } = formatAutofillVariantForPlatform(
+        const {
+          formatted,
+          effectiveParsed,
+          effectiveBuild,
+          autofillMode,
+          clinvarFields,
+          directUrl,
+        } = formatAutofillVariantForPlatform(
           parsed,
           adapter,
           genomeBuild,
@@ -280,10 +287,31 @@ export function useActiveTabIntegration({
           return;
         }
 
+        if (adapter?.id === 'clinvar' && directUrl) {
+          navigateTabToSafeHost(
+            activeTab.id!,
+            activeTab.url,
+            directUrl,
+            'ncbi.nlm.nih.gov',
+            'Already showing this variant in ClinVar.',
+            currentEnrichment?.clinvarVariationId
+              ? 'Opened matched ClinVar variation record.'
+              : 'Searched variant in ClinVar.',
+            triggerAlert,
+          );
+          return;
+        }
+
         const msgPayload =
           autofillMode === 'gene'
             ? { type: 'AUTOFILL_GENE', value: formatted, genomeBuild: effectiveBuild }
-            : { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: effectiveBuild, coordinates };
+            : {
+                type: 'AUTOFILL_VARIANT',
+                value: formatted,
+                genomeBuild: effectiveBuild,
+                coordinates,
+                ...(clinvarFields ? { clinvarFields } : {}),
+              };
 
         chrome.tabs.sendMessage(activeTab.id, msgPayload, (response) => {
           const lastError = chrome.runtime.lastError;

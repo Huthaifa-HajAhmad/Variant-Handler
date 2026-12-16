@@ -58,8 +58,26 @@ function isAbortError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { name?: string }).name === 'AbortError';
 }
 
-/** Formats a single Ensembl VEP record into a valid HGVSg key (`chrN:g....`). */
-function extractHgvsgFromVepRecord(v: any): string | null {
+const COMPLEMENT_MAP: Record<string, string> = {
+  A: 'T',
+  T: 'A',
+  C: 'G',
+  G: 'C',
+  N: 'N',
+};
+
+/** Reverse-complements a DNA allele so minus-strand VEP transcript alleles map to forward genomic strand. */
+export function reverseComplementDna(seq: string): string {
+  let out = '';
+  for (let i = seq.length - 1; i >= 0; i--) {
+    const ch = seq[i].toUpperCase();
+    out += COMPLEMENT_MAP[ch] ?? ch;
+  }
+  return out;
+}
+
+/** Formats a single Ensembl VEP record into a forward-strand genomic HGVSg key (`chrN:g....`). */
+export function extractHgvsgFromVepRecord(v: any): string | null {
   const chrom = v?.seq_region_name;
   const start = v?.start;
   const end = v?.end;
@@ -70,13 +88,30 @@ function extractHgvsgFromVepRecord(v: any): string | null {
     return `chr${chrom}${v.hgvsg.slice(gIdx)}`;
   }
 
+  // Ensembl `vcf_string=1` always uses forward genomic strand coordinates and alleles.
+  // Use it directly for concrete single-nucleotide substitutions so minus-strand genes
+  // never leak inverted transcript-strand alleles.
+  if (typeof v?.vcf_string === 'string') {
+    const vcfMatch = v.vcf_string.trim().match(/^([^-]+)-(\d+)-([ACGTN]+)-([ACGTN]+)$/i);
+    if (vcfMatch && vcfMatch[3].length === 1 && vcfMatch[4].length === 1) {
+      return `chr${chrom}:g.${vcfMatch[2]}${vcfMatch[3].toUpperCase()}>${vcfMatch[4].toUpperCase()}`;
+    }
+  }
+
   const alleleString = v?.allele_string;
   if (typeof alleleString !== 'string') return null;
   const parts = alleleString.split('/');
   if (parts.length < 2) return null;
 
-  const ref = parts[0];
-  const alt = parts[1];
+  const isMinusStrand = v?.strand === -1 || v?.strand === '-1';
+  const rawRef = parts[0];
+  const rawAlt = parts[1];
+  const ref = isMinusStrand && rawRef !== '-' && /^[ACGTN]+$/i.test(rawRef)
+    ? reverseComplementDna(rawRef)
+    : rawRef;
+  const alt = isMinusStrand && rawAlt !== '-' && /^[ACGTN]+$/i.test(rawAlt)
+    ? reverseComplementDna(rawAlt)
+    : rawAlt;
   const range = typeof end === 'number' && end > start ? `${start}_${end}` : String(start);
 
   if (ref === '-' || alt === '-') {
@@ -120,7 +155,7 @@ async function formatCdnaBoundsError(
   const otherServerBase = otherBuild === 'GRCh37' ? 'https://grch37.rest.ensembl.org' : 'https://rest.ensembl.org';
   let isValidOnOther = false;
   if (accession) {
-    const otherVepUrl = `${otherServerBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(accession)}:${encodeURIComponent(changeNotation)}?content-type=application/json&hgvs=1&mane=1`;
+    const otherVepUrl = `${otherServerBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(accession)}:${encodeURIComponent(changeNotation)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
     try {
       const otherVepData = await performFetch(otherVepUrl);
       if (Array.isArray(otherVepData) && otherVepData.length > 0) {
@@ -684,7 +719,7 @@ export function useVariantEnrichment(
                     selectedBuild === 'GRCh37' ? 'https://grch37.rest.ensembl.org' : 'https://rest.ensembl.org';
                   const changeNotation = (activeParsed.codingChange || activeParsed.proteinChange)!;
                   const hgvsNotation = `${targetSymbolOrTx}:${changeNotation}`;
-                  const vepUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(hgvsNotation)}?content-type=application/json&hgvs=1&mane=1`;
+                  const vepUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(hgvsNotation)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
 
                   let vepData: any[] | undefined;
                   try {
@@ -708,7 +743,7 @@ export function useVariantEnrichment(
                         if (requestSeqRef.current === reqSeq && currentQueryKeyRef.current === queryKey) {
                           setProgress('Retrying with corrected transcript version...');
                         }
-                        const retryUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(baseAccession)}:${encodeURIComponent(changeNotation)}?content-type=application/json&hgvs=1&mane=1`;
+                        const retryUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(baseAccession)}:${encodeURIComponent(changeNotation)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
                         const retryData = await performFetch(retryUrl);
                         if (Array.isArray(retryData) && retryData.length > 0 && extractHgvsgFromVepRecord(retryData[0])) {
                           vepData = retryData;
@@ -1166,6 +1201,12 @@ export function useVariantEnrichment(
                   if (clinvarDirect.rcvAccession) {
                     enrichmentData.rcvAccession = clinvarDirect.rcvAccession;
                   }
+                  if (clinvarDirect.clinvarVariationId) {
+                    enrichmentData.clinvarVariationId = clinvarDirect.clinvarVariationId;
+                  }
+                  if (clinvarDirect.vcvAccession) {
+                    enrichmentData.vcvAccession = clinvarDirect.vcvAccession;
+                  }
                   if (clinvarDirect.codingChange && !enrichmentData.codingChange) {
                     enrichmentData.codingChange = clinvarDirect.codingChange;
                   }
@@ -1188,7 +1229,7 @@ export function useVariantEnrichment(
                         selectedBuild === 'GRCh37'
                           ? 'https://grch37.rest.ensembl.org'
                           : 'https://rest.ensembl.org';
-                      const vepUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(tx!)}:${encodeURIComponent(clinvarDirect.codingChange)}?content-type=application/json&hgvs=1&mane=1`;
+                      const vepUrl = `${serverBase}/vep/homo_sapiens/hgvs/${encodeURIComponent(tx!)}:${encodeURIComponent(clinvarDirect.codingChange)}?content-type=application/json&hgvs=1&mane=1&vcf_string=1`;
                       const secondVepData = await performFetch(vepUrl);
                       if (Array.isArray(secondVepData) && secondVepData.length > 0) {
                         const resolved = extractHgvsgFromVepRecord(secondVepData[0]);
@@ -1241,7 +1282,10 @@ export function useVariantEnrichment(
 
               abortController.signal.removeEventListener('abort', forwardOuterAbort);
 
-              const hasProviderError = Object.values(providerStatus).includes('error');
+              const hasCoreProviderError = (['myvariant', 'vep', 'clinvar', 'gnomadV4'] as const).some(
+                (p) => providerStatus[p] === 'error',
+              );
+              const hasProviderError = hasCoreProviderError || providerStatus.alfa === 'error';
               enrichmentData.enrichmentComplete = !hasProviderError;
               const finalSnapshot: EnrichmentData = {
                 ...enrichmentData,
@@ -1250,7 +1294,8 @@ export function useVariantEnrichment(
               };
 
               let secondaryCacheKey: string | undefined;
-              if (!hasProviderError) {
+              // Cache when core providers succeeded even if optional NCBI ALFA transient-errored.
+              if (!hasCoreProviderError) {
                 memoryCache.set(queryKey, finalSnapshot);
                 if (finalCtx.activeQueryKey !== rawQueryKey) {
                   const candidateSecondary = `${finalCtx.activeQueryKey}@${selectedBuild}`;

@@ -120,9 +120,8 @@ export default function LiveEnrichmentDetailsCard({
     enrichment.gnomadV4ExomeAf !== undefined ||
     enrichment.gnomadV4GenomeAf !== undefined;
   const hasAlfaFreq = enrichment.alfaAf !== undefined;
-  const anyFreqPending = mvPending || v4Pending || alfaPending;
-  const anyFreqError =
-    ps?.myvariant === 'error' || ps?.gnomadV4 === 'error' || ps?.alfa === 'error';
+  const gnomadPending = mvPending || v4Pending;
+  const gnomadError = ps?.myvariant === 'error' || (!v4Skipped && ps?.gnomadV4 === 'error');
 
   return (
     <>
@@ -201,9 +200,9 @@ export default function LiveEnrichmentDetailsCard({
           gnomAD (AC/AN)
         </span>
         {!hasGnomadFreq && !hasAlfaFreq ? (
-          anyFreqPending ? (
+          gnomadPending || (alfaPending && gnomadError) ? (
             <div className={`h-4 w-20 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading population frequencies" />
-          ) : anyFreqError ? (
+          ) : gnomadError ? (
             <div className="mt-1.5 py-1 text-[10px] text-amber-600 dark:text-amber-400 italic flex items-center justify-center font-normal">
               Unavailable — refresh to retry
             </div>

@@ -8,7 +8,7 @@
 import { GenomeBuild, detectGenomeBuild } from '../utils/genomeBuild';
 import { lookupGeneSymbol, findKnownGeneInText, TRANSCRIPT_TO_GENE, GENE_TO_DEFAULT_TRANSCRIPT, isCnvGeneSymbol } from './geneSymbols';
 import { PlatformAdapter, INITIAL_PLATFORMS, hasRealAllele, getMissingDataReason, findPlatformForUrl } from './platforms';
-import { buildPlatformUrl, formatAutofillVariantForPlatform } from './urlBuilders';
+import { buildPlatformUrl, formatAutofillVariantForPlatform, toRefSeqGenomicHgvs } from './urlBuilders';
 
 import { ParsedVariant, GenomicCoordinate } from './parsers/types';
 import { GENOMIC_REGEXES, CODING_TRANSCRIPT_REGEX, PROTEIN_REGEX } from './parsers/regexes';
@@ -19,7 +19,7 @@ export type { GenomeBuild };
 export type { PlatformAdapter };
 export type { ParsedVariant, GenomicCoordinate };
 
-export { INITIAL_PLATFORMS, hasRealAllele, getMissingDataReason, buildPlatformUrl, formatAutofillVariantForPlatform, findPlatformForUrl };
+export { INITIAL_PLATFORMS, hasRealAllele, getMissingDataReason, buildPlatformUrl, formatAutofillVariantForPlatform, toRefSeqGenomicHgvs, findPlatformForUrl };
 export { cleanChrom, computeEndPos, getFormattedVariant };
 
 export const MAX_INPUT_LENGTH = 1000;
@@ -201,21 +201,25 @@ export function parseVariant(input: string): ParsedVariant {
   if (!isValid) {
     const codingMatch = notation.match(CODING_TRANSCRIPT_REGEX);
     if (codingMatch) {
-      const changeText = codingMatch[3] || codingMatch[4];
+      const changeText = codingMatch[4] || codingMatch[5];
       const hasTranscriptAccession = !!codingMatch[1];
       const isPureNumeric = /^\d+$/.test(changeText || '');
 
       // Reject prose/page numbers like "Figure 3", "Patient 101", "Day 14" (F-02):
       // A coding change is never purely numeric, and non-accession gene names require
       // explicit ':' or 'c.' notation.
-      const isGeneCandidate = !hasTranscriptAccession && !!codingMatch[2];
+      const isGeneCandidate = !hasTranscriptAccession && !!codingMatch[3];
       const hasExplicitCodingOrColon = notation.includes(':') || /\bc\./i.test(notation);
 
       if (!isPureNumeric && (!isGeneCandidate || hasExplicitCodingOrColon)) {
         if (codingMatch[1]) {
           transcript = codingMatch[1];
-        } else if (codingMatch[2]) {
-          geneSymbol = codingMatch[2];
+          const parenToken = codingMatch[2]?.trim();
+          if (parenToken && !/^(?:GRCh3[78](?:\.p\d+)?|hg(?:19|38)|b3[78])$/i.test(parenToken)) {
+            geneSymbol = parenToken === parenToken.toLowerCase() ? parenToken.toUpperCase() : parenToken;
+          }
+        } else if (codingMatch[3]) {
+          geneSymbol = codingMatch[3];
           const defaultTx = GENE_TO_DEFAULT_TRANSCRIPT[geneSymbol.toUpperCase()];
           if (defaultTx) {
             transcript = defaultTx;
@@ -273,8 +277,8 @@ export function parseVariant(input: string): ParsedVariant {
           }
         } else {
           codingChange = `c.${changeText}`;
-          if (codingMatch[5]) {
-            proteinChange = codingMatch[5];
+          if (codingMatch[6]) {
+            proteinChange = codingMatch[6];
             type = 'hybrid';
             diagnostics.push('Matched hybrid transcript coding/protein sequence');
           } else {
@@ -294,14 +298,18 @@ export function parseVariant(input: string): ParsedVariant {
   if (!isValid) {
     const pMatch = notation.match(PROTEIN_REGEX);
     if (pMatch) {
-      const pChangeText = pMatch[3] || pMatch[4];
-      const isShorthandWithoutPrefix = !!pMatch[4];
+      const pChangeText = pMatch[4] || pMatch[5];
+      const isShorthandWithoutPrefix = !!pMatch[5];
 
-      if (!isShorthandWithoutPrefix || STRICT_SHORTHAND.test(pMatch[4])) {
+      if (!isShorthandWithoutPrefix || STRICT_SHORTHAND.test(pMatch[5])) {
         if (pMatch[1]) {
           transcript = pMatch[1];
-        } else if (pMatch[2]) {
-          geneSymbol = pMatch[2];
+          const parenToken = pMatch[2]?.trim();
+          if (parenToken && !/^(?:GRCh3[78](?:\.p\d+)?|hg(?:19|38)|b3[78])$/i.test(parenToken)) {
+            geneSymbol = parenToken === parenToken.toLowerCase() ? parenToken.toUpperCase() : parenToken;
+          }
+        } else if (pMatch[3]) {
+          geneSymbol = pMatch[3];
           const defaultTx = GENE_TO_DEFAULT_TRANSCRIPT[geneSymbol.toUpperCase()];
           if (defaultTx) {
             transcript = defaultTx;
