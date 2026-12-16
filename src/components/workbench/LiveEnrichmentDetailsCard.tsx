@@ -89,7 +89,7 @@ export default function LiveEnrichmentDetailsCard({
         </div>
         <div className={cellBaseCls}>
           <span className={`text-[10px] uppercase font-bold tracking-wider font-sans ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>
-            gnomAD (AC/AN)
+            gnomAD / All of Us
           </span>
           <div className={`h-4 w-20 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading population frequencies" />
         </div>
@@ -106,22 +106,23 @@ export default function LiveEnrichmentDetailsCard({
   if (!enrichment) return null;
 
   const ps = enrichment.providerStatus;
-  const mvPending = enrichmentLoading && (!ps?.myvariant || ps.myvariant === 'pending');
-  const vepPending = enrichmentLoading && (!ps?.vep || ps.vep === 'pending');
+  const genebePending = enrichmentLoading && (!ps?.genebe || ps.genebe === 'pending');
+  const vvPending = enrichmentLoading && ps?.variantvalidator !== 'skipped' && (!ps?.variantvalidator || ps.variantvalidator === 'pending');
+  const dbnsfpPending = enrichmentLoading && ps?.dbnsfp !== 'skipped' && (!ps?.dbnsfp || ps.dbnsfp === 'pending');
   const clinvarPending = enrichmentLoading && (!ps?.clinvar || ps.clinvar === 'pending');
   const v4Skipped = ps?.gnomadV4 === 'skipped';
   const v4Pending = enrichmentLoading && !v4Skipped && (!ps?.gnomadV4 || ps.gnomadV4 === 'pending');
-  const alfaSkipped = ps?.alfa === 'skipped';
-  const alfaPending = enrichmentLoading && !alfaSkipped && (!ps?.alfa || ps.alfa === 'pending');
+  const allOfUsSkipped = ps?.allOfUs === 'skipped';
+  const allOfUsPending = enrichmentLoading && !allOfUsSkipped && (!ps?.allOfUs || ps.allOfUs === 'pending');
 
   const clinvarBadge = clinvarSignificanceBadge(enrichment.clinvarSignificance, isLight);
   const hasGnomadFreq =
     enrichment.gnomadAf !== undefined ||
     enrichment.gnomadV4ExomeAf !== undefined ||
     enrichment.gnomadV4GenomeAf !== undefined;
-  const hasAlfaFreq = enrichment.alfaAf !== undefined;
-  const gnomadPending = mvPending || v4Pending;
-  const gnomadError = ps?.myvariant === 'error' || (!v4Skipped && ps?.gnomadV4 === 'error');
+  const hasAllOfUsFreq = enrichment.allOfUsAf !== undefined;
+  const gnomadPending = genebePending || v4Pending;
+  const gnomadError = ps?.genebe === 'error' || (!v4Skipped && ps?.gnomadV4 === 'error');
 
   return (
     <>
@@ -144,9 +145,9 @@ export default function LiveEnrichmentDetailsCard({
         <div className="mt-1">
           {enrichment.geneSymbol ? (
             <span className={rowValCls}>{enrichment.geneSymbol}</span>
-          ) : mvPending || vepPending ? (
+          ) : genebePending || vvPending ? (
             <div className={`h-4 w-12 mt-0.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading gene symbol" />
-          ) : ps?.myvariant === 'error' && ps?.vep === 'error' ? (
+          ) : ps?.genebe === 'error' && (ps?.variantvalidator === 'error' || ps?.variantvalidator === 'skipped') ? (
             <span className="text-[10px] text-amber-600 dark:text-amber-400 italic">Unavailable</span>
           ) : (
             <span className={rowValCls}>—</span>
@@ -182,9 +183,9 @@ export default function LiveEnrichmentDetailsCard({
         <div className="mt-1">
           {enrichment.rsId ? (
             <span className={rowValCls}>{enrichment.rsId}</span>
-          ) : mvPending || clinvarPending ? (
+          ) : genebePending || clinvarPending || dbnsfpPending ? (
             <div className={`h-4 w-16 mt-0.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading dbSNP ID" />
-          ) : ps?.myvariant === 'error' && ps?.clinvar === 'error' ? (
+          ) : ps?.genebe === 'error' && ps?.clinvar === 'error' ? (
             <span className="text-[10px] text-amber-600 dark:text-amber-400 italic">Unavailable</span>
           ) : (
             <span className={rowValCls}>—</span>
@@ -192,39 +193,49 @@ export default function LiveEnrichmentDetailsCard({
         </div>
       </div>
 
-      {/* 3. Population Frequencies (gnomAD / ALFA) */}
+      {/* 3. Population Frequencies (gnomAD / All of Us) */}
       <div className={cellBaseCls}>
         <span className={`text-[10px] uppercase font-bold tracking-wider font-sans ${
           isLight ? 'text-amber-700' : 'text-amber-400'
         }`}>
-          gnomAD (AC/AN)
+          gnomAD / All of Us
         </span>
-        {!hasGnomadFreq && !hasAlfaFreq ? (
-          gnomadPending || (alfaPending && gnomadError) ? (
+        {!hasGnomadFreq && !hasAllOfUsFreq ? (
+          gnomadPending || allOfUsPending ? (
             <div className={`h-4 w-20 mt-1.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading population frequencies" />
           ) : gnomadError ? (
             <div className="mt-1.5 py-1 text-[10px] text-amber-600 dark:text-amber-400 italic flex items-center justify-center font-normal">
               Unavailable — refresh to retry
             </div>
           ) : (
-            <div className="mt-1.5 py-1 text-[10px] text-slate-400 dark:text-slate-500 italic flex items-center justify-center font-normal">
-              Not found in gnomAD
+            <div className="mt-1.5 flex flex-col gap-0.5">
+              <div className="py-1 text-[10px] text-slate-400 dark:text-slate-500 italic flex items-center justify-center font-normal">
+                Not found in gnomAD
+              </div>
+              {ps?.allOfUs === 'error' && (
+                <div className="flex items-center justify-between text-[10px] pt-0.5">
+                  <span className="text-slate-400 dark:text-slate-500 font-normal">
+                    All of Us{enrichment.allOfUsSource === 'dbnsfp-250k' ? ' (250K)' : ' (v8)'}:
+                  </span>
+                  <span className="text-amber-600 dark:text-amber-400 italic">Unavailable</span>
+                </div>
+              )}
             </div>
           )
         ) : (
           <div className="mt-1 flex flex-col gap-1 text-[10px]">
-            {/* MyVariant gnomAD (v3 / v2.1 Genome / v2.1 Exome) */}
+            {/* Primary gnomAD (GeneBe v4.1 Genome / Exome) */}
             <div className="flex items-center justify-between">
               <span className="text-slate-400 dark:text-slate-500 font-normal">
-                {enrichment.gnomadVersion ?? 'v3'}:
+                {enrichment.gnomadVersion ?? 'v4.1 Genome'}:
               </span>
               {enrichment.gnomadAf !== undefined ? (
                 <span className="font-mono font-semibold" style={{ color: afColor(enrichment.gnomadAf) }}>
                   {formatAfOrCount(enrichment.gnomadAf, enrichment.gnomadAc, enrichment.gnomadAn)}
                 </span>
-              ) : mvPending ? (
+              ) : genebePending ? (
                 <span className="text-slate-400 italic">…</span>
-              ) : ps?.myvariant === 'error' ? (
+              ) : ps?.genebe === 'error' ? (
                 <span className="text-amber-600 dark:text-amber-400 italic">Unavailable</span>
               ) : (
                 <span className="text-slate-400 italic">Not found</span>
@@ -263,15 +274,17 @@ export default function LiveEnrichmentDetailsCard({
                 </div>
               </>
             )}
-            {/* NCBI ALFA */}
-            {(hasAlfaFreq || alfaPending || ps?.alfa === 'error') && (
+            {/* All of Us (CDR v8 on GRCh38 / dbNSFP 250K on GRCh37) */}
+            {(hasAllOfUsFreq || allOfUsPending || ps?.allOfUs === 'error') && (
               <div className="flex items-center justify-between pt-0.5">
-                <span className="text-slate-400 dark:text-slate-500 font-normal">ALFA:</span>
-                {hasAlfaFreq ? (
-                  <span className="font-mono font-semibold" style={{ color: afColor(enrichment.alfaAf!) }}>
-                    {formatAf(enrichment.alfaAf!)}
+                <span className="text-slate-400 dark:text-slate-500 font-normal">
+                  All of Us:{enrichment.allOfUsSource === 'dbnsfp-250k' ? ' (250K)' : enrichment.allOfUsSource === 'cdr-v8' ? ' (v8)' : ''}
+                </span>
+                {hasAllOfUsFreq ? (
+                  <span className="font-mono font-semibold" style={{ color: afColor(enrichment.allOfUsAf!) }}>
+                    {formatAfOrCount(enrichment.allOfUsAf, enrichment.allOfUsAc, enrichment.allOfUsAn)}
                   </span>
-                ) : alfaPending ? (
+                ) : allOfUsPending ? (
                   <span className="text-slate-400 italic">…</span>
                 ) : (
                   <span className="text-amber-600 dark:text-amber-400 italic">Unavailable</span>
@@ -318,10 +331,20 @@ export default function LiveEnrichmentDetailsCard({
                   {enrichment.clinvarReview}
                 </span>
               )}
+              {enrichment.clinvarSource === 'genebe' && (
+                <span className={`text-[8.5px] block ${isLight ? 'text-slate-400' : 'text-slate-500'} italic font-normal`}>
+                  ClinVar via GeneBe (may be out of date)
+                </span>
+              )}
+              {ps?.clinvar === 'error' && (
+                <span className="text-[8.5px] block text-amber-600 dark:text-amber-400 italic font-normal">
+                  Live ClinVar unavailable — refresh to retry
+                </span>
+              )}
             </div>
           ) : clinvarPending ? (
             <div className={`h-4 w-24 mt-0.5 ${pulseCls}`} role="status" aria-busy="true" aria-label="Loading ClinVar status" />
-          ) : ps?.clinvar === 'error' ? (
+          ) : ps?.clinvar === 'error' && !enrichment.clinvarSignificance ? (
             <div className="py-1 text-[10px] text-amber-600 dark:text-amber-400 italic flex items-center justify-center font-normal">
               Unavailable — refresh to retry
             </div>

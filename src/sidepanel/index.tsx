@@ -19,6 +19,7 @@ import { useBatchQueue } from '../hooks/useBatchQueue';
 import { useHistory, HistoryCap } from '../hooks/useHistory';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useVariantEnrichment, clearEnrichmentCache } from '../hooks/useVariantEnrichment';
+import { clearProviderConfig } from '../lib/enrichment/providerConfig';
 import { isSafeUrl } from '../utils/sanitize';
 import { hostIs } from '../utils/hostMatch';
 import { inferGeneLabel } from '../utils/variantUtils';
@@ -136,6 +137,7 @@ export default function SidepanelView() {
   const onClearAllData = useCallback(() => {
     clearQueue();
     clearHistory();
+    clearProviderConfig();
     void clearEnrichmentCache();
     triggerAlert('All stored data cleared.');
   }, [clearQueue, clearHistory, triggerAlert]);
@@ -210,9 +212,16 @@ export default function SidepanelView() {
       // coordinates). Derive a reason so the UI can explain and offer actions.
       if (!url && !reason) {
         const effectiveBuild = parsed.genomeBuild ?? genomeBuild;
-        reason = platform.id === 'opentargets' && effectiveBuild === 'GRCh37'
-          ? 'GRCh38 required for Open Targets coordinate search'
-          : `Missing data for ${platform.name}`;
+        reason =
+          platform.id === 'opentargets' && effectiveBuild === 'GRCh37'
+            ? 'GRCh38 required for Open Targets coordinate search'
+            : platform.id === 'allofus' && effectiveBuild === 'GRCh37'
+            ? 'GRCh38 coordinates, rsID, or gene symbol required for All of Us'
+            : platform.id === 'dbnsfp'
+            ? effectiveBuild === 'GRCh37'
+              ? 'GRCh38 single-nucleotide variant required for dbNSFP'
+              : 'Single-nucleotide variant (1-bp SNV) required for dbNSFP'
+            : `Missing data for ${platform.name}`;
       }
       return { platform, url, reason };
     });
@@ -296,6 +305,7 @@ export default function SidepanelView() {
 
   const handleInstantLookup = useCallback(
     (text: string) => {
+      if (!liveEnrichmentEnabled) return;
       if (lookupInstantly) {
         const nextParsed = parseVariant(text);
         const effectiveBuild = nextParsed.genomeBuild ?? genomeBuild;
@@ -305,7 +315,7 @@ export default function SidepanelView() {
         lookupInstantly(nextParsed, effectiveBuild);
       }
     },
-    [lookupInstantly, genomeBuild, onGenomeBuildChange]
+    [liveEnrichmentEnabled, lookupInstantly, genomeBuild, onGenomeBuildChange]
   );
 
   const handleCopyValue = async (text: string, id: string) => {

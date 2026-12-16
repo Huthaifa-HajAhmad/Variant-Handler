@@ -12,8 +12,10 @@ import { ColorTheme } from '../lib/themes';
 import { EnrichmentData, EnrichmentSourceProvider } from '../lib/enrichment/types';
 
 const SOURCE_DISPLAY_NAMES: Record<EnrichmentSourceProvider, string> = {
-  myvariant: 'MyVariant',
-  ensembl: 'Ensembl',
+  genebe: 'GeneBe',
+  variantvalidator: 'VariantValidator',
+  protvar: 'ProtVar',
+  dbnsfp: 'dbNSFP',
   clinvar: 'ClinVar',
 };
 
@@ -28,8 +30,7 @@ export function getEnrichmentSourceTone(
 
 /**
  * Formats the attribution badge label from the distinct contributing
- * providers so MyVariant + Ensembl never claims ClinVar attribution when
- * ClinVar returned no results.
+ * providers so partial lookups only claim providers that contributed data.
  */
 export function formatEnrichmentSourceLabel(
   enrichment: Pick<EnrichmentData, 'source' | 'sources'>,
@@ -39,14 +40,18 @@ export function formatEnrichmentSourceLabel(
   }
   const effectiveSource = getEnrichmentSourceTone(enrichment);
   switch (effectiveSource) {
-    case 'myvariant':
-      return 'myvariant.info';
-    case 'ensembl':
-      return 'Ensembl';
+    case 'genebe':
+      return 'GeneBe';
+    case 'variantvalidator':
+      return 'VariantValidator';
+    case 'protvar':
+      return 'ProtVar';
+    case 'dbnsfp':
+      return 'dbNSFP';
     case 'clinvar':
       return 'ClinVar direct';
     case 'both':
-      return 'MyVariant + ClinVar';
+      return 'GeneBe + ClinVar';
     case 'none':
     default:
       return 'No annotations found';
@@ -239,11 +244,11 @@ export default function VariantWorkbench({
                 const sourceTone = getEnrichmentSourceTone(enrichment);
                 return (
                 <span className={`text-[9px] font-medium px-2 py-0.5 rounded-full border font-mono ${
-                  sourceTone === 'myvariant'
+                  sourceTone === 'genebe' || sourceTone === 'dbnsfp'
                     ? isLight
                       ? 'text-indigo-700 border-indigo-200 bg-indigo-50/80'
                       : 'text-indigo-300 border-indigo-800 bg-indigo-950/40'
-                    : sourceTone === 'ensembl'
+                    : sourceTone === 'variantvalidator' || sourceTone === 'protvar'
                     ? isLight
                       ? 'text-teal-700 border-teal-200 bg-teal-50/80'
                       : 'text-teal-300 border-teal-800 bg-teal-950/40'
@@ -338,6 +343,14 @@ export default function VariantWorkbench({
               isLight ? 'bg-amber-50/80 border-amber-200 text-amber-800' : 'bg-amber-950/30 border-amber-900/50 text-amber-300'
             }`}>
               <span>{enrichment.refMismatch}</span>
+            </div>
+          )}
+
+          {liveEnrichmentEnabled && parsed.isValid && !enrichment?.refMismatch && enrichment?.validationWarning && (
+            <div className={`col-span-2 p-2 rounded-xl border text-[10px] font-medium flex items-center gap-1.5 ${
+              isLight ? 'bg-amber-50/80 border-amber-200 text-amber-800' : 'bg-amber-950/30 border-amber-900/50 text-amber-300'
+            }`}>
+              <span>{enrichment.validationWarning}</span>
             </div>
           )}
         </div>

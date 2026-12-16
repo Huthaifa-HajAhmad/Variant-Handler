@@ -181,7 +181,7 @@ export const clinvarBuilder: PlatformUrlBuilder = (parsed, adapter, build, enric
   const hgvsc = (enrichment?.transcript && enrichment?.codingChange) ? `${enrichment.transcript}:${enrichment.codingChange}` : '';
   const hgvsp = enrichment?.proteinChange || parsed.proteinChange;
   const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(pos, ref, alt);
-  const normChrom = chrom === 'M' ? 'MT' : chrom;
+  const normChrom = toMtChrom(chrom);
 
   // 2. Preserve explicit RefSeq NC_ genomic notation when supplied by the user
   const userSuppliedNc =
@@ -248,7 +248,7 @@ export const dbsnpBuilder: PlatformUrlBuilder = (parsed, adapter, build, enrichm
   const rsId = parsed.rsId || enrichment?.rsId;
   const hgvsc = (enrichment?.transcript && enrichment?.codingChange) ? `${enrichment.transcript}:${enrichment.codingChange}` : '';
   const { pos: nPos } = normaliseAlleles(pos, ref, alt);
-  const normChrom = chrom === 'M' ? 'MT' : chrom;
+  const normChrom = toMtChrom(chrom);
 
   if (rsId) {
     return `https://www.ncbi.nlm.nih.gov/snp/?term=${encodeURIComponent(rsId)}`;
@@ -499,6 +499,51 @@ export const mobidetailsBuilder: PlatformUrlBuilder = (parsed, adapter, build, e
   return `https://mobidetails.chu-montpellier.fr/vars/${encodeURIComponent(gene)}`;
 };
 
+function toMtChrom(chrom: string): string {
+  const clean = chrom.trim().replace(/^chr/i, '');
+  return clean.toUpperCase() === 'M' ? 'MT' : clean;
+}
+
+function toMChrom(chrom: string): string {
+  const clean = chrom.trim().replace(/^chr/i, '');
+  return clean.toUpperCase() === 'MT' ? 'M' : clean;
+}
+
+export const allofusBuilder: PlatformUrlBuilder = (parsed, adapter, build, enrichment) => {
+  const gene = enrichment?.geneSymbol || parsed.geneSymbol || '';
+  const rsId = enrichment?.rsId || parsed.rsId;
+  const chrom = parsed.chromosome ?? '';
+  const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(parsed.position ?? '', parsed.ref ?? '', parsed.alt ?? '');
+
+  // All of Us Public Data Browser indexes GRCh38 CDR v8 variants (`chrom-pos-ref-alt`).
+  if (build === 'GRCh38' && chrom && parsed.position && isConcreteBase(nRef) && isConcreteBase(nAlt)) {
+    const variantId = `${toMtChrom(chrom)}-${nPos}-${nRef}-${nAlt}`;
+    return `https://databrowser.researchallofus.org/snvsindels/${encodeURIComponent(variantId)}`;
+  }
+  const fallback = rsId || gene;
+  if (!fallback) return null;
+  return `https://databrowser.researchallofus.org/snvsindels/${encodeURIComponent(fallback)}`;
+};
+
+export const protvarBuilder: PlatformUrlBuilder = (parsed, adapter, build) => {
+  const chrom = parsed.chromosome ?? '';
+  const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(parsed.position ?? '', parsed.ref ?? '', parsed.alt ?? '');
+  if (!chrom || !parsed.position || !isConcreteBase(nRef) || !isConcreteBase(nAlt) || nRef === nAlt) return null;
+  const query = `${toMChrom(chrom)}-${nPos}-${nRef}-${nAlt}`;
+  return `https://www.ebi.ac.uk/ProtVar/query?search=${encodeURIComponent(query)}&assembly=${build}`;
+};
+
+export const dbnsfpBuilder: PlatformUrlBuilder = (parsed, _adapter, build) => {
+  const chrom = parsed.chromosome ?? '';
+  const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(parsed.position ?? '', parsed.ref ?? '', parsed.alt ?? '');
+  if (!chrom || !parsed.position || !isConcreteBase(nRef) || !isConcreteBase(nAlt)) return null;
+  if (build === 'GRCh38' && nRef.length === 1 && nAlt.length === 1 && nRef !== nAlt) {
+    const slug = `${toMChrom(chrom)}-${nPos}-${nRef}-${nAlt}`;
+    return `https://query.dbnsfp.org/variant/${encodeURIComponent(slug)}`;
+  }
+  return null;
+};
+
 export const defaultBuilder: PlatformUrlBuilder = (parsed, adapter, build, enrichment) => {
   const chrom = parsed.chromosome ?? '';
   const pos = parsed.position ?? '';
@@ -563,6 +608,9 @@ const builders = new Map<string, PlatformUrlBuilder>([
   ['intervar', intervarBuilder],
   ['opentargets', opentargetsBuilder],
   ['mobidetails', mobidetailsBuilder],
+  ['allofus', allofusBuilder],
+  ['protvar', protvarBuilder],
+  ['dbnsfp', dbnsfpBuilder],
 ]);
 
 export function buildPlatformUrl(
@@ -636,7 +684,7 @@ export function formatAutofillVariantForPlatform(
     effectiveParsed.alt = nAlt;
   }
 
-  const normChrom = chrom === 'M' ? 'MT' : chrom;
+  const normChrom = toMtChrom(chrom);
   const gene = effectiveParsed.geneSymbol || '';
   const hgvsp = effectiveParsed.proteinChange || '';
   const oneLetter = formatOneLetterProtein(hgvsp);
@@ -786,6 +834,33 @@ export function formatAutofillVariantForPlatform(
         effectiveBuild === 'GRCh38' && hasConcreteGenomic
           ? `${chrom}_${nPos}_${nRef}_${nAlt}`
           : gene || cleanRaw;
+      break;
+    }
+    case 'allofus': {
+      formatted =
+        effectiveBuild === 'GRCh38' && hasConcreteGenomic
+          ? `${normChrom}-${nPos}-${nRef}-${nAlt}`
+          : rsId || gene || cleanRaw;
+      break;
+    }
+    case 'protvar': {
+      formatted =
+        hasConcreteGenomic && nRef.length === 1 && nAlt.length === 1 && nRef !== nAlt
+          ? `${toMChrom(chrom)}-${nPos}-${nRef}-${nAlt}`
+          : oneLetter && gene
+          ? `${gene} ${oneLetter}`
+          : gene || cleanRaw;
+      break;
+    }
+    case 'dbnsfp': {
+      formatted =
+        effectiveBuild === 'GRCh38' &&
+        hasConcreteGenomic &&
+        nRef.length === 1 &&
+        nAlt.length === 1 &&
+        nRef !== nAlt
+          ? `${toMChrom(chrom)}-${nPos}-${nRef}-${nAlt}`
+          : rsId || (gene && hgvsp ? `${gene}:${hgvsp}` : '') || '';
       break;
     }
     default: {

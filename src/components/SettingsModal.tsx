@@ -3,11 +3,21 @@
  * Managed workspace settings configuration panel.
  */
 import React from 'react';
-import { Settings, X, Check, Globe, AlertCircle, Sliders, Palette, Keyboard, RotateCcw, Trash2, Sparkles } from 'lucide-react';
+import { Settings, X, Check, Globe, AlertCircle, Sliders, Palette, Keyboard, RotateCcw, Trash2, Sparkles, Database, KeyRound } from 'lucide-react';
 import { ColorTheme, THEMES } from '../lib/themes';
 import { HistoryCap } from '../hooks/useHistory';
 import { clearEnrichmentCache } from '../hooks/useVariantEnrichment';
-import { CACHE_STORAGE_KEY } from '../lib/enrichment/cache';
+import { cacheReady, memoryCache } from '../lib/enrichment/cache';
+import {
+  DEFAULT_PROVIDER_CONFIG,
+  DbnsfpMode,
+  UserProviderConfig,
+  clearProviderConfig,
+  isValidCustomDbnsfpUrl,
+  loadProviderConfig,
+  saveProviderConfig,
+} from '../lib/enrichment/providerConfig';
+import { verifyGeneBeAccount } from '../lib/genebe';
 import { APP_VERSION, LATEST_RELEASE } from '../lib/version';
 
 interface SettingsModalProps {
@@ -50,9 +60,15 @@ export default function SettingsModal({
   const [activeTab, setActiveTab] = React.useState<'general' | 'appearance' | 'shortcuts' | 'whatsnew'>(initialTab || 'general');
   const [extensionShortcut, setExtensionShortcut] = React.useState('Alt+V');
   const [cacheCount, setCacheCount] = React.useState(0);
+  const [providerConfig, setProviderConfig] = React.useState<UserProviderConfig>(() => loadProviderConfig());
+  const [genebeStatus, setGenebeStatus] = React.useState<string | null>(null);
+  const [verifyingGeneBe, setVerifyingGeneBe] = React.useState(false);
 
   const modalRef = React.useRef<HTMLDivElement>(null);
   const previousActiveElementRef = React.useRef<HTMLElement | null>(null);
+  const providerConfigRef = React.useRef<UserProviderConfig>(providerConfig);
+  providerConfigRef.current = providerConfig;
+  const lastCommittedConfigRef = React.useRef<string>(JSON.stringify(loadProviderConfig()));
 
   const getFocusableElements = React.useCallback((): HTMLElement[] => {
     if (!modalRef.current) return [];
@@ -70,12 +86,33 @@ export default function SettingsModal({
     );
   }, []);
 
+  const updateCacheCount = React.useCallback(() => {
+    setCacheCount(memoryCache.size);
+    void cacheReady.then(() => {
+      setCacheCount(memoryCache.size);
+    });
+  }, []);
+
+  const commitProviderConfig = React.useCallback(
+    async (cfgToSave: UserProviderConfig = providerConfigRef.current) => {
+      const saved = saveProviderConfig(cfgToSave);
+      const serialized = JSON.stringify(saved);
+      if (serialized !== lastCommittedConfigRef.current) {
+        lastCommittedConfigRef.current = serialized;
+        await clearEnrichmentCache();
+        updateCacheCount();
+      }
+    },
+    [updateCacheCount],
+  );
+
   const handleClose = React.useCallback(() => {
+    void commitProviderConfig(providerConfigRef.current);
     if (previousActiveElementRef.current && typeof previousActiveElementRef.current.focus === 'function') {
       previousActiveElementRef.current.focus();
     }
     onClose();
-  }, [onClose]);
+  }, [commitProviderConfig, onClose]);
 
   // Capture previous active element on mount, move focus into dialog, and restore focus on unmount
   React.useEffect(() => {
@@ -137,22 +174,6 @@ export default function SettingsModal({
     };
   }, [handleClose, getFocusableElements]);
 
-  const updateCacheCount = React.useCallback(() => {
-    try {
-      const raw = localStorage.getItem(CACHE_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          setCacheCount(Object.keys(parsed).length);
-          return;
-        }
-      }
-    } catch (e) {
-      console.warn('[VariantHandler] Failed to read cache count:', e);
-    }
-    setCacheCount(0);
-  }, []);
-
   React.useEffect(() => {
     if (initialTab) {
       setActiveTab(initialTab);
@@ -194,6 +215,11 @@ export default function SettingsModal({
 
   const handleClearAll = () => {
     onClearAllData();
+    clearProviderConfig();
+    const resetCfg = { ...DEFAULT_PROVIDER_CONFIG };
+    lastCommittedConfigRef.current = JSON.stringify(resetCfg);
+    setProviderConfig(resetCfg);
+    setGenebeStatus(null);
     updateCacheCount();
   };
 
@@ -202,8 +228,45 @@ export default function SettingsModal({
     onToggleLiveEnrichment(true);
     onToggleClearOnClose(false);
     onSetHistoryCap(100);
+    clearProviderConfig();
+    const resetCfg = { ...DEFAULT_PROVIDER_CONFIG };
+    lastCommittedConfigRef.current = JSON.stringify(resetCfg);
+    setProviderConfig(resetCfg);
+    setGenebeStatus(null);
     triggerAlert('Settings reset to system defaults.');
   };
+
+  const updateProviderField = <K extends keyof UserProviderConfig>(field: K, value: UserProviderConfig[K]) => {
+    setProviderConfig((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const handleDbnsfpModeChange = async (mode: DbnsfpMode) => {
+    const next = { ...providerConfigRef.current, dbnsfpMode: mode };
+    setProviderConfig(next);
+    await commitProviderConfig(next);
+  };
+
+  const handleVerifyGeneBe = async () => {
+    setVerifyingGeneBe(true);
+    setGenebeStatus(null);
+    try {
+      const currentCfg = providerConfigRef.current;
+      await commitProviderConfig(currentCfg);
+      const who = await verifyGeneBeAccount(currentCfg.genebeEmail, currentCfg.genebeApiKey);
+      if (who.authenticated) {
+        setGenebeStatus(`Verified: ${who.login || who.identifier}${who.accountPlan ? ` (${who.accountPlan})` : ''}`);
+      } else {
+        setGenebeStatus(`Anonymous IP quota (${who.identifier}${who.requestsGetVariant !== null ? `, ${who.requestsGetVariant} req` : ''})`);
+      }
+    } catch (err: any) {
+      setGenebeStatus(err?.message || 'GeneBe key verification failed');
+    } finally {
+      setVerifyingGeneBe(false);
+    }
+  };
+
+  const customDbnsfpUrlValid =
+    providerConfig.dbnsfpMode !== 'custom' || isValidCustomDbnsfpUrl(providerConfig.dbnsfpCustomUrl);
 
   // ── Styling helpers ───────────────────────────────────────────────────
   const cardCls = `border rounded-xl p-4 space-y-2.5 transition-all duration-300 ${
@@ -334,7 +397,7 @@ export default function SettingsModal({
                   </button>
                 </div>
                 <p className={subCls}>
-                  Queries dbSNP, gnomAD frequencies, and ClinVar records in real-time. Disable for sensitive variants that must not leave this workstation.
+                  Queries GeneBe, VariantValidator, ProtVar, dbNSFP v5.4c, All of Us, gnomAD v4, UCSC CADD v1.7, and ClinVar directly from your browser. Disable for restricted variants.
                 </p>
                 {liveEnrichmentEnabled && (
                   <div className={`mt-2 flex items-center justify-between p-1.5 px-2.5 rounded-lg text-[9px] font-bold ${
@@ -350,6 +413,167 @@ export default function SettingsModal({
                     Live enrichment is disabled.
                   </p>
                 )}
+              </div>
+
+              {/* Per-User Provider Quotas & Keys (dbNSFP / GeneBe / NCBI) */}
+              <div className={cardCls}>
+                <div className={cardHeaderCls}>
+                  <div className="flex items-center gap-1.5">
+                    <Database className={`w-4 h-4 ${isLight ? 'text-indigo-500' : 'text-indigo-400'}`} />
+                    <span className={headingCls}>Per-User dbNSFP &amp; API Keys</span>
+                  </div>
+                </div>
+                <p className={subCls}>
+                  dbNSFP calls run directly from your browser (Cloudflare CDN first) so limits stay per-user. Switch to Quota Saver on shared institutional NAT IPs or point to your own server.
+                </p>
+
+                {/* dbNSFP Mode selector */}
+                <div className="space-y-1">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                    dbNSFP Mode
+                  </span>
+                  <div className={`grid grid-cols-4 rounded-lg border p-0.5 gap-0.5 ${isLight ? 'bg-white border-slate-200' : 'bg-slate-950/40 border-slate-800'}`}>
+                    {([
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'fallback', label: 'Saver' },
+                      { id: 'custom', label: 'Custom' },
+                      { id: 'off', label: 'Off' },
+                    ] as const).map((opt) => {
+                      const active = providerConfig.dbnsfpMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          id={`dbnsfp-mode-${opt.id}`}
+                          type="button"
+                          onClick={() => void handleDbnsfpModeChange(opt.id)}
+                          className={`py-1 rounded text-[9px] font-bold transition-all cursor-pointer ${
+                            active
+                              ? isLight ? 'bg-indigo-600 text-white shadow-sm' : 'bg-indigo-500 text-white'
+                              : isLight ? 'text-slate-600 hover:bg-slate-100' : 'text-slate-400 hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {providerConfig.dbnsfpMode === 'custom' && (
+                  <div className="space-y-1.5 pt-1">
+                    <input
+                      id="dbnsfp-custom-url"
+                      type="url"
+                      value={providerConfig.dbnsfpCustomUrl}
+                      onChange={(e) => updateProviderField('dbnsfpCustomUrl', e.target.value)}
+                      onBlur={() => void commitProviderConfig()}
+                      placeholder="https://my-dbnsfp.example.org"
+                      aria-label="Custom dbNSFP server URL"
+                      aria-invalid={!customDbnsfpUrlValid}
+                      className={`w-full px-2 py-1 text-[10px] rounded border outline-none ${
+                        !customDbnsfpUrlValid
+                          ? isLight
+                            ? 'bg-white border-amber-400 text-slate-800 focus:border-amber-500'
+                            : 'bg-slate-950 border-amber-500/70 text-slate-100 focus:border-amber-400'
+                          : isLight
+                          ? 'bg-white border-slate-200 text-slate-800 focus:border-indigo-400'
+                          : 'bg-slate-950 border-slate-800 text-slate-100 focus:border-indigo-500'
+                      }`}
+                    />
+                    {!customDbnsfpUrlValid && (
+                      <p
+                        id="dbnsfp-custom-url-error"
+                        className={`text-[9px] leading-tight ${isLight ? 'text-amber-700 font-medium' : 'text-amber-400'}`}
+                      >
+                        Enter a valid HTTPS server URL (no query/fragment or private IP). Custom mode fails closed and never falls back to query.dbnsfp.org.
+                      </p>
+                    )}
+                    <input
+                      id="dbnsfp-custom-key"
+                      type="password"
+                      value={providerConfig.dbnsfpApiKey}
+                      onChange={(e) => updateProviderField('dbnsfpApiKey', e.target.value)}
+                      onBlur={() => void commitProviderConfig()}
+                      placeholder="Optional Bearer token"
+                      aria-label="Custom dbNSFP API key"
+                      className={`w-full px-2 py-1 text-[10px] rounded border outline-none ${
+                        isLight
+                          ? 'bg-white border-slate-200 text-slate-800 focus:border-indigo-400'
+                          : 'bg-slate-950 border-slate-800 text-slate-100 focus:border-indigo-500'
+                      }`}
+                    />
+                  </div>
+                )}
+
+                {/* GeneBe Personal API Key */}
+                <div className="space-y-1.5 pt-1 border-t border-dashed border-slate-200/70 dark:border-slate-800/70">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                      <KeyRound className="w-2.5 h-2.5" />
+                      GeneBe Personal Key
+                    </span>
+                    <button
+                      id="verify-genebe-key-btn"
+                      type="button"
+                      disabled={verifyingGeneBe}
+                      onClick={() => void handleVerifyGeneBe()}
+                      className={`px-2 py-0.5 rounded text-[9px] font-bold border transition-colors cursor-pointer ${
+                        isLight
+                          ? 'bg-white border-slate-200 text-indigo-600 hover:bg-indigo-50'
+                          : 'bg-slate-900 border-slate-700 text-indigo-400 hover:bg-slate-800'
+                      }`}
+                    >
+                      {verifyingGeneBe ? 'Checking…' : 'Verify'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      id="genebe-email-input"
+                      type="email"
+                      value={providerConfig.genebeEmail}
+                      onChange={(e) => updateProviderField('genebeEmail', e.target.value)}
+                      onBlur={() => void commitProviderConfig()}
+                      placeholder="GeneBe email"
+                      aria-label="GeneBe account email"
+                      className={`w-full px-2 py-1 text-[10px] rounded border outline-none ${
+                        isLight
+                          ? 'bg-white border-slate-200 text-slate-800 focus:border-indigo-400'
+                          : 'bg-slate-950 border-slate-800 text-slate-100 focus:border-indigo-500'
+                      }`}
+                    />
+                    <input
+                      id="genebe-apikey-input"
+                      type="password"
+                      value={providerConfig.genebeApiKey}
+                      onChange={(e) => updateProviderField('genebeApiKey', e.target.value)}
+                      onBlur={() => void commitProviderConfig()}
+                      placeholder="GeneBe API key"
+                      aria-label="GeneBe API key"
+                      className={`w-full px-2 py-1 text-[10px] rounded border outline-none ${
+                        isLight
+                          ? 'bg-white border-slate-200 text-slate-800 focus:border-indigo-400'
+                          : 'bg-slate-950 border-slate-800 text-slate-100 focus:border-indigo-500'
+                      }`}
+                    />
+                  </div>
+                  {genebeStatus && (
+                    <p className="text-[9px] font-mono text-indigo-500 leading-tight">{genebeStatus}</p>
+                  )}
+                  <input
+                    id="ncbi-apikey-input"
+                    type="password"
+                    value={providerConfig.ncbiApiKey}
+                    onChange={(e) => updateProviderField('ncbiApiKey', e.target.value)}
+                    onBlur={() => void commitProviderConfig()}
+                    placeholder="Optional NCBI ClinVar API key (10 req/s)"
+                    aria-label="NCBI API key"
+                    className={`w-full px-2 py-1 text-[10px] rounded border outline-none ${
+                      isLight
+                        ? 'bg-white border-slate-200 text-slate-800 focus:border-indigo-400'
+                        : 'bg-slate-950 border-slate-800 text-slate-100 focus:border-indigo-500'
+                    }`}
+                  />
+                </div>
               </div>
 
               {/* Data Retention & Privacy */}

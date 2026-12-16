@@ -105,7 +105,7 @@ export function getPlatformUnavailableActionInfo({
   const isHgvsCPlatform = platform.requiredFormat === 'hgvs_c' || (reason && /transcript/i.test(reason));
   const isGeneRequired = platform.dataRequirements?.gene || (reason && /gene symbol/i.test(reason));
   const isBuildMismatch =
-    (reason && /GRCh38 required/i.test(reason)) ||
+    (reason && /GRCh38.*required/i.test(reason)) ||
     (platform.id === 'opentargets' && (parsed.genomeBuild ?? genomeBuild) === 'GRCh37' && !hasGene);
   const isCoordsOrAllelesMissing =
     (reason && (/ref and alt/i.test(reason) || /chromosome/i.test(reason))) ||
@@ -146,13 +146,13 @@ export function getPlatformUnavailableActionInfo({
       actions.push({
         type: 'enable_enrichment',
         label: 'Enable Live Lookup',
-        description: 'Automatically backfill transcript accessions and cDNA coordinates via Ensembl / MyVariant.',
+        description: 'Automatically backfill transcript accessions and cDNA coordinates via GeneBe / VariantValidator.',
       });
     }
   } else if (isBuildMismatch) {
-    summary = `Open Targets coordinate search is only supported on genome build GRCh38.`;
+    summary = `${platform.name} requires GRCh38 for direct genomic deep links.`;
     detail =
-      'The Open Targets Platform indexes variant loci directly against the GRCh38 assembly. Switch the active build to GRCh38 or provide a gene symbol to query by gene.';
+      `${platform.name} indexes direct variant URLs against the GRCh38 assembly. Switch the active workspace genome build to GRCh38 to open this coordinate directly.`;
     missingRequirements.push('Genome build GRCh38');
 
     actions.push({
@@ -163,11 +163,13 @@ export function getPlatformUnavailableActionInfo({
       targetBuild: 'GRCh38',
     });
 
-    actions.push({
-      type: 'workbench',
-      label: 'Add Gene in Workbench',
-      description: 'Search Open Targets by gene name instead of coordinates.',
-    });
+    if (platform.id === 'opentargets') {
+      actions.push({
+        type: 'workbench',
+        label: 'Add Gene in Workbench',
+        description: 'Search Open Targets by gene name instead of coordinates.',
+      });
+    }
   } else if (isGeneRequired) {
     summary = `${platform.name} organizes search by gene symbol.`;
     detail =

@@ -11,7 +11,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black)](https://react.dev/)
 [![Manifest V3](https://img.shields.io/badge/Chrome_Extension-MV3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Tests](https://img.shields.io/badge/Tests-462%20passing-10b981)](./src/__tests__/parser.test.ts)
+[![Tests](https://img.shields.io/badge/Tests-461%20passing-10b981)](./src/__tests__/parser.test.ts)
 
 </div>
 
@@ -68,16 +68,19 @@ Accepts any variant notation and extracts structured fields (chromosome, positio
 | Mitochondrial | `NC_012920.1:c.1555A>G` → infers chrMT |
 
 ### 🌐 Live Coordinate & Sequence Resolution (Layered Enrichment)
-Genomic coordinates and sequences are resolved at runtime via a layered enrichment backend:
-1. **UCSC Sequence API** — fetches reference genome sequence data to resolve VCF-conforming coordinates and alleles for structural variants lacking explicit sequence.
-2. **MyVariant.info** — rsID, gnomAD AF, ClinVar snapshot, gene/HGVSc (fast cached path)
-3. **ClinVar E-utilities direct** — current ClinVar significance/review (no lag), dbSNP rsID, build-correct coordinates for both GRCh38 + GRCh37
-4. **Ensembl VEP** — gene/HGVSg with true left-aligned alleles; GRCh38→GRCh37 liftover
+Genomic coordinates, population frequencies, and functional scores are resolved concurrently at runtime directly from your browser:
+1. **GeneBe** (`/v1/variant`, `/v2/convert`, `/v2/liftover`) — MANE/canonical transcript mapping, gnomAD, REVEL, AlphaMissense, BayesDel, SpliceAI, ACMG criteria, and GRCh38↔GRCh37 liftover (optional per-user personal API key in Settings)
+2. **VariantValidator** — authoritative RefSeq transcript validation (`NM_`/`NR_`), MANE Select mapping, and protein consequences on both GRCh38 and GRCh37
+3. **EMBL-EBI ProtVar** — canonical UniProt isoform accession and amino-acid context mapping
+4. **dbNSFP v5.4c (`query.dbnsfp.org`)** — Cloudflare CDN-cached `/data/variant` permalinks on GRCh38 + dynamic `/api/query` for GRCh37/rsID/`GENE:p.`, with per-user **Auto (CDN)**, **Quota Saver**, **Custom Server URL + Bearer Key**, or **Off** modes
+5. **All of Us Research Program** — CDR v8 allele frequencies, counts, and allele numbers (`public.api.researchallofus.org` on GRCh38; dbNSFP 250K lifted frequencies on GRCh37)
+6. **UCSC Genome Browser API** — reference allele validation, structural indel anchoring, gnomAD v4.1 exomes/genomes, and CADD v1.7 PHRED scores (GRCh38 & GRCh37)
+7. **ClinVar E-utilities direct** — real-time ClinVar significance, review status, VCV ID, and dbSNP rsID (optional per-user NCBI API key for 10 req/s)
 
 Disable Live Lookup in Settings for sensitive/unpublished variants — parsing and URL-building work fully offline.
 
 ### 🚀 Platform Launchpad
-One-click launch to 16 partner databases with automatic format translation:
+One-click launch to 19 partner databases with automatic format translation:
 
 | Database | Format Used |
 |----------|-------------|
@@ -97,6 +100,9 @@ One-click launch to 16 partner databases with automatic format translation:
 | InterVar | ACMG form (Autofill populates chr/pos/ref/alt) |
 | Open Targets | Variant search (`q=` variant ID or gene) |
 | MobiDetails | Gene variant list (`/vars/GENE`) |
+| All of Us | CDR v8 `chrom-pos-ref-alt`, rsID, or gene |
+| ProtVar | EMBL-EBI genomic/protein query (`chrom-pos-ref-alt`) |
+| dbNSFP | `query.dbnsfp.org/variant/chrom-pos-ref-alt` (v5.4c permalink) |
 
 Buttons are disabled with a descriptive tooltip when the active variant is missing required fields for that platform (e.g., VariantValidator requires a transcript accession).
 
@@ -127,7 +133,7 @@ When you navigate to a supported database while the panel is open, a **"Autofill
 2. Reformats it for the specific site's expected notation
 3. Injects it into the search field and fires `input`/`change` events to trigger SPA state updates
 
-Supported sites: gnomAD, UCSC, SpliceAI, AlphaMissense, NCBI (ClinVar/dbSNP), Mutalyzer, VariantValidator, Franklin (Genoox), OncoKB, VarSome Clinical, VarChat, GeneBe, InterVar, Open Targets, and MobiDetails.
+Supported sites: gnomAD, UCSC, SpliceAI, AlphaMissense, NCBI (ClinVar/dbSNP), Mutalyzer, VariantValidator, Franklin (Genoox), OncoKB, VarSome Clinical, VarChat, GeneBe, InterVar, Open Targets, MobiDetails, All of Us, ProtVar, and dbNSFP.
 
 ---
 
@@ -302,10 +308,10 @@ System-wide shortcuts can also be customized directly in Chrome's extension shor
 | Phishing via alert() | Content script uses non-blocking toast notifications instead of `alert()` |
 | Malformed localStorage | `parseBatchItem()` validates each item shape on read |
 | Third-party favicon/telemetry leak | Platform buttons use local first-letter colored circles — no external favicon or analytics requests |
-| Cross-build coordinate mismatch | Chromosome-length bounds validator warns when a position exceeds the selected build's max; ClinVar direct supplies build-correct coords; Ensembl liftover runs during enrichment |
-| Reference allele mismatch | Live enrichment queries UCSC Sequence API to validate ref alleles; warning banners alert users of mismatches |
-| Sensitive genomic data at rest | Enrichment cache in `chrome.storage.session` (cleared on browser close); queue/history behind "Clear data on close" toggle + "Clear all stored data" action |
-| CSP | Manifest `script-src 'self'; object-src 'none'; connect-src` limited to UCSC Sequence API, MyVariant, Ensembl, and NCBI E-utilities |
+| Cross-build coordinate mismatch | Chromosome-length bounds validator warns when a position exceeds the selected build's max; VariantValidator dual-assembly mapping and UCSC hg19 sequence-verified point liftover resolve GRCh37 coordinates |
+| Reference allele mismatch | Live enrichment queries UCSC Sequence API to validate ref alleles; warning banners alert users of mismatches or multi-allelic rsID disambiguation |
+| Sensitive genomic data at rest | Enrichment cache in `chrome.storage.session` (cleared on browser close); queue/history behind "Clear data on close" toggle + "Clear all stored data" action; API credentials stay strictly in side-panel `localStorage` |
+| CSP & Custom dbNSFP Isolation | Manifest sets `script-src 'self'; object-src 'none'; connect-src https:;` (wildcard HTTPS is required by MV3 static CSP to permit user-configured self-hosted dbNSFP HTTPS endpoints). Built-in providers route through the background worker with an explicit 7-host allowlist and credential isolation (`Authorization` stripped for non-GeneBe hosts); custom dbNSFP mode enforces `isValidCustomDbnsfpUrl()` (HTTPS only, no userinfo/query/fragment/private IPs), `redirect: 'error'`, `credentials: 'omit'`, 20s timeouts, and fails closed without falling back to `query.dbnsfp.org`. |
 
 ---
 
@@ -317,9 +323,9 @@ The extension requests the minimum required permissions:
 |------------|--------|
 | `sidePanel` | Open the side panel via toolbar click |
 | `storage` | Persist queue, history, theme, and genome-build preference in `chrome.storage.local` |
-| Host permissions (15 content-script domains) | Inject content script to autofill search inputs on supported clinical databases |
+| Host permissions (22 domains) | Fetch annotations in background worker & inject autofill script into supported clinical portals |
 
-All coordinate parsing is performed locally. The extension optionally queries public clinical APIs (UCSC Sequence API, MyVariant.info, Ensembl, and NCBI) over HTTPS to fetch annotation enrichments if live lookup is enabled in Settings.
+All coordinate parsing is performed locally. When Live Lookup is enabled in Settings, requests go directly from your browser session to GeneBe, VariantValidator, EMBL-EBI ProtVar, dbNSFP v5.4c (or your self-hosted dbNSFP instance), All of Us, UCSC Genome Browser, and NCBI ClinVar over HTTPS.
 
 ---
 
@@ -349,7 +355,7 @@ Theme preference is saved to `localStorage` and restored on next open.
 
 ### Coordinate Resolution (no static hotspot table)
 
-The canonical hotspot database was removed (R1) — the parser is strictly notation-based. Genomic coordinates for transcript-only inputs are resolved at runtime by the enrichment layer (`src/hooks/useVariantEnrichment.ts`), which queries ClinVar E-utilities (`src/lib/clinvarDirect.ts`) and Ensembl VEP for build-correct, left-aligned coordinates. To add a new enrichment source, add a function to `clinvarDirect.ts` (or a new `src/lib/<source>Direct.ts`) and merge its result in `fetchEnrichment`.
+The canonical hotspot database was removed (R1) — the parser is strictly notation-based. Genomic coordinates for transcript-only or rsID inputs are resolved at runtime by the enrichment layer ([`src/hooks/useVariantEnrichment.ts`](./src/hooks/useVariantEnrichment.ts)), combining VariantValidator dual-assembly mapping, GeneBe `/v2/convert` + sequence-verified point liftover, dbNSFP v5.4c, All of Us, UCSC CADD v1.7, ProtVar, and ClinVar E-utilities (`src/lib/clinvarDirect.ts`).
 
 ### Adding a Gene Symbol
 

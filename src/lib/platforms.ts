@@ -207,6 +207,40 @@ export const INITIAL_PLATFORMS: PlatformAdapter[] = [
     requiredFormat: 'custom',
     dataRequirements: { gene: true },
   },
+  {
+    id: 'allofus',
+    name: 'All of Us',
+    domain: 'databrowser.researchallofus.org',
+    description: 'NIH All of Us Research Program public genomic variant frequencies',
+    color: '#2563eb',
+    accentColor: 'bg-blue-600/10 border-blue-600 text-blue-400',
+    urlTemplate: 'https://databrowser.researchallofus.org/snvsindels/{{dashFormat}}',
+    requiredFormat: 'custom',
+    dataRequirements: { coordsOrGene: true },
+  },
+  {
+    id: 'protvar',
+    name: 'ProtVar',
+    domain: 'ebi.ac.uk',
+    pathPrefix: '/ProtVar',
+    description: 'EMBL-EBI genomic-to-protein structure, function & population mapping',
+    color: '#0284c7',
+    accentColor: 'bg-sky-600/10 border-sky-600 text-sky-400',
+    urlTemplate: 'https://www.ebi.ac.uk/ProtVar/query?search={{dashFormat}}&assembly={{assembly}}',
+    requiredFormat: 'dash',
+    dataRequirements: { coords: true },
+  },
+  {
+    id: 'dbnsfp',
+    name: 'dbNSFP',
+    domain: 'query.dbnsfp.org',
+    description: 'dbNSFP v5.4c functional predictions, conservation & All of Us / gnomAD AFs',
+    color: '#7c3aed',
+    accentColor: 'bg-violet-600/10 border-violet-600 text-violet-400',
+    urlTemplate: 'https://query.dbnsfp.org/variant/{{dashFormat}}',
+    requiredFormat: 'dash',
+    dataRequirements: { coords: true },
+  },
 ];
 
 export function hasRealAllele(allele?: string): boolean {
@@ -317,7 +351,7 @@ export function getMissingDataReason(
       adapter.dataRequirements.coordsOrGene &&
       !hasCoords &&
       !geneForRequirements &&
-      !(adapter.id === 'varsome' && currentParsed.rsId)
+      !((adapter.id === 'varsome' || adapter.id === 'allofus') && currentParsed.rsId)
     ) {
       return `Chromosome coordinates or gene symbol required for ${adapter.name}`;
     }

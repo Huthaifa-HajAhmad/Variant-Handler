@@ -314,6 +314,45 @@ function findSearchInputs(): SearchInputElement[] {
       if (el) return [el];
     }
   }
+  if (hostIs(hostname, 'databrowser.researchallofus.org')) {
+    const selectors = [
+      'input[placeholder*="Search" i]',
+      'input[aria-label*="Search" i]',
+      'input[type="search"]',
+      'input[type="text"]',
+    ];
+    for (const selector of selectors) {
+      const el = findVisibleInput(selector) as SearchInputElement | null;
+      if (el) return [el];
+    }
+  }
+  if (hostIs(hostname, 'ebi.ac.uk') && window.location.pathname.toLowerCase().includes('/protvar')) {
+    const selectors = [
+      'textarea[placeholder*="variant" i]',
+      'textarea',
+      'input[placeholder*="Search" i]',
+      'input[placeholder*="variant" i]',
+      'input[type="search"]',
+      'input[type="text"]',
+    ];
+    for (const selector of selectors) {
+      const el = findVisibleInput(selector) as SearchInputElement | null;
+      if (el) return [el];
+    }
+  }
+  if (hostIs(hostname, 'query.dbnsfp.org')) {
+    const selectors = [
+      'textarea',
+      'input[placeholder*="variant" i]',
+      'input[placeholder*="Search" i]',
+      'input[type="search"]',
+      'input[type="text"]',
+    ];
+    for (const selector of selectors) {
+      const el = findVisibleInput(selector) as SearchInputElement | null;
+      if (el) return [el];
+    }
+  }
 
   const inputs = Array.from(document.querySelectorAll('input, textarea')) as SearchInputElement[];
   const visible = inputs.find(el =>
@@ -343,6 +382,9 @@ function siteLabel(): string {
   if (hostIs(host, 'variantvalidator.org')) return 'VariantValidator';
   if (hostIs(host, 'platform.opentargets.org')) return 'Open Targets';
   if (isMobiDetailsHost(host)) return 'MobiDetails';
+  if (hostIs(host, 'databrowser.researchallofus.org')) return 'All of Us';
+  if (hostIs(host, 'query.dbnsfp.org')) return 'dbNSFP';
+  if (hostIs(host, 'ebi.ac.uk') && window.location.pathname.toLowerCase().includes('/protvar')) return 'ProtVar';
   return host;
 }
 

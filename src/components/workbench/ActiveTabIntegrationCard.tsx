@@ -54,7 +54,18 @@ export default function ActiveTabIntegrationCard({
         } else {
           isAutofillGeneActive = true;
         }
-      } else if (hostIs(host, 'varsome.com') || hostIs(host, 'varchat.engenome.com') || hostIs(host, 'genebe.net') || hostIs(host, 'wintervar.wglab.org') || hostIs(host, 'platform.opentargets.org') || hostIs(host, 'variantvalidator.org') || hostIs(host, 'mutalyzer.nl')) {
+      } else if (
+        hostIs(host, 'varsome.com') ||
+        hostIs(host, 'varchat.engenome.com') ||
+        hostIs(host, 'genebe.net') ||
+        hostIs(host, 'wintervar.wglab.org') ||
+        hostIs(host, 'platform.opentargets.org') ||
+        hostIs(host, 'variantvalidator.org') ||
+        hostIs(host, 'mutalyzer.nl') ||
+        hostIs(host, 'databrowser.researchallofus.org') ||
+        hostIs(host, 'query.dbnsfp.org') ||
+        (hostIs(host, 'ebi.ac.uk') && path.toLowerCase().includes('/protvar'))
+      ) {
         isAutofillVariantActive = true;
       } else if (hostIs(host, 'ncbi.nlm.nih.gov')) {
         const isClinVar = path.includes('/clinvar');
