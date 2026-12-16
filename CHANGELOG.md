@@ -6,6 +6,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [2.5.0] — 2026-12-16
+
+### ⚡ Performance & Runtime Architecture
+- **10x+ Parallel Provider Enrichment DAG** — refactored `useVariantEnrichment` from serialized waterfalls to concurrent t=0 provider fan-out (MyVariant, Ensembl VEP, ClinVar E-utilities direct, UCSC gnomAD v4, and ALFA) with incremental UI progress streaming, preserved completed provider results across `429` retries, and unified `[1, 120] s` `Retry-After` bounds (`parseRetryAfterSeconds`).
+- **Native MyVariant Assembly & rsID Resolution** — eliminated redundant GRCh38 Ensembl coordinate lifting before MyVariant queries by using native `?assembly=hg38|hg19` parameters and direct `/v1/query` rsID lookups.
+- **MV3 Background Payload Projection** — added `projectEnrichmentPayload` in the background service worker to strip oversized `api.ncbi.nlm.nih.gov/variation/v0/refsnp/` responses down to the required `dbGaP_PopFreq` annotations before crossing IPC (even when `allele_annotations` is missing).
+- **Single-Pass DOM Row Highlighting** — replaced O(N * D) `.textContent` subtree scans in `findMatchingVariantElement` with a single-pass `TreeWalker` using cached ancestor visibility checks, closed `<details>`/`<dialog>` and zero-opacity exclusion, and fallback matching for coding/rsID notations.
+- **Parser & Cache Hardening** — compiled gene-boundary regexes once, bounded parse LRU caching, switched `suggestBuildForRefMismatch` hints to immutable state/cache updates, and reset active loading states cleanly when switching to CNV shorthands (`deriveQueryKey === null`).
+
+### 🚀 Portal Autofill, URL Builders & UX
+- **Dedicated ClinVar Multi-Field Autofill (`clinvarForm.ts`)** — resolves `input[name="variant"]`, `input[name="gene"]`, and `input[name="location"]` (including collapsed `/clinvar/search/` drawers), clears stale sibling fields, syncs `assembly`, routes gene-only / CNV shorthands into `gene`, and omits `[gene]` tags from ClinVar's dedicated gene input while preserving `[gene]` on single-box Entrez `term` inputs (dbSNP `/snp/`).
+- **Native ClinVar & dbSNP Query Builders** — updated `clinvarBuilder` to emit ClinVar's canonical gnomAD format (`/clinvar/search/?variant=chrom-pos-ref-alt&assembly=...&vh_clear_filters=true`) for concrete genomic alleles while preserving `NC_:g.`, `NM_:c.`, and `rsID` term queries; updated `dbsnpBuilder` to prioritize `rsId` first and fall back to `[CHR] AND [CPOS|CPOS_GRCH37]`.
+- **Live Enrichment Autofill Merge & Gene Guard** — added `formatAutofillVariantForPlatform` (re-exported by `parser.ts`) and `resolveActualGeneSymbol` so active-tab autofill uses live-resolved transcripts/coordinates/builds and never injects worklist placeholders (`"chr19"`, `"dbSNP"`) into ClinVar or MobiDetails.
+- **Truthful Attribution & Workbench Polish** — added `enrichment.sources` tracking (`formatEnrichmentSourceLabel` + `getEnrichmentSourceTone`) so `MyVariant + Ensembl` no longer displays `MyVariant + ClinVar` on empty ClinVar responses, unified ClinVar `getReviewStars` scoring (`0` stars for `no criteria`), aligned VariantValidator modal explanations with live-resolved transcripts, added VCF dash/space syntax coloring in `HighlightedCoordinate`, and completed UCSC `AUTOFILL_GENE` submission plus Mutalyzer and Open Targets search/fallback support.
+
+### 🛠️ Correctness & MV3 Lifecycle
+- **Nonce-Backed Filter-Clearing Handoff** — awaited `REGISTER_PENDING_NAV` confirmation with a one-shot UUID nonce, normalized URL keys (`normalisePendingNavKey`), avoided spurious `vh_clear_filters` retries on `/clinvar/search/` when no active filter banner exists, and safely consumed pending autofill after both full reloads and XHR filter clears.
+
+### 🧪 Developer Experience & Tests
+- **Scoped Vitest JSDOM & Runtime Benchmark** — scoped JSDOM environment creation strictly to DOM test suites and added `npm run bench` (`scripts/bench.ts`).
+- **Expanded Automated Test Coverage** — added `src/__tests__/clinvarAutofillAndWorkbench.test.tsx`, `src/__tests__/reviewRemediations.test.tsx`, ClinVar `/clinvar/search/` Playwright E2E coverage (`e2e/autofill.e2e.ts`), and ARIA `tablist` alignment (`e2e/smoke.e2e.ts`), reaching **459 passing unit tests** across **28 files** plus **11 passing Playwright E2E specs**.
+
 ## [2.1.0] — 2026-11-04
 
 ### 🚀 New Features & Enhancements
