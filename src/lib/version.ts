@@ -3,7 +3,7 @@
  * Single source of truth for all frontend UI components and badge notifications.
  */
 
-export const APP_VERSION = '2.6.0';
+export const APP_VERSION = '2.7.0';
 
 /**
  * Version-scoped localStorage key so every release automatically
@@ -27,20 +27,20 @@ export const LATEST_RELEASE: ReleaseNote = {
   date: '2026-12-16',
   highlights: [
     {
-      title: '⚡ Next-Gen Enrichment Engine',
-      desc: 'Replaced Ensembl VEP, MyVariant.info, and NCBI ALFA with GeneBe, VariantValidator dual-assembly mapping, EMBL-EBI ProtVar, All of Us CDR v8, per-user dbNSFP v5.4c, and UCSC CADD v1.7.',
+      title: '🧬 MANE Transcript Ladder & Designation Badge',
+      desc: 'Arbitrates transcripts along MANE Select > MANE Plus Clinical > Canonical / RefSeq Select > Alternative (NM_ > ENST > NR_), enforces version-exact transcript pinning and anti-chimera GENE:c. guards, and displays #coding-transcript-badge on Coding Sequence.',
     },
     {
-      title: '🔑 Per-User dbNSFP & API Quotas',
-      desc: 'Routes GRCh38 SNVs through Cloudflare CDN permalinks with Auto, Quota Saver, Custom self-hosted HTTPS server + Bearer token, or Off modes alongside personal GeneBe & NCBI ClinVar API keys.',
+      title: '📡 Dedicated Query Status Card',
+      desc: 'Moves live lookup telemetry into a dedicated Query Status card displaying Resolved, Partial, Warning, Ambiguous, Unavailable, No match, Failed, Querying, and Idle states alongside the build readout, borderless provider chain, and Refresh control.',
     },
     {
-      title: '🚀 19 Clinical Portals in Launchpad',
-      desc: 'Added All of Us Data Browser, EMBL-EBI ProtVar, and dbNSFP v5.4c Launchpad deep links and active-tab content-script autofill.',
+      title: '🔬 ClinGen SVI Calibrated In Silico Predictors',
+      desc: 'Always-expanded single-spine tabular-nums card using Pejaver et al. (2022) calibrated bands for REVEL and CADD v1.7, model-aware BayesDel (noAF vs addAF) thresholds, fail-safe Uncertain handling, and Loading / Unavailable / No data row states.',
     },
     {
-      title: '🛡️ Clinical Precision & Privacy Hardening',
-      desc: 'Uses VariantValidator + UCSC hg19 sequence-verified point liftover on GRCh37, disambiguates multi-allelic rsIDs, labels gnomAD v4.1 & All of Us provenance, isolates 429 backoff per host, and fails closed on invalid custom endpoints.',
+      title: '✨ Workbench Alignment, Theme & Accessibility Polish',
+      desc: 'Top-aligns ClinVar Status, adds a copyable Gene Symbol without false Live badges, fixes Tailwind v4 dark variant detection for Slate/Emerald dark themes, and hardens PlatformUnavailableModal focus and synchronous Escape dismissal.',
     },
   ],
 };

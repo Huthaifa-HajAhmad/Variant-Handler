@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [2.7.0] — 2026-12-16
+
+### 🧬 MANE Transcript Ladder & Anti-Chimera Arbitration
+- **Arrival-Order-Independent Transcript Ladder (`transcriptLadder.ts`, `genebe.ts`, `variantValidator.ts`, `dbnsfp.ts`, `useVariantEnrichment.ts`)** — arbitrates transcript groups along `MANE Select > MANE Plus Clinical > Canonical / RefSeq Select > Alternative` (`NM_ > ENST > NR_` tie-break) regardless of provider response order, switching `VariantValidator` to `/mane` with explicit `mane_select` / `mane_plus_clinical` boolean precedence, differentiating `RefSeq Select`, and aligning `dbNSFP` (`Plus_Clinical` and `preferredTranscript` `ENST` selection).
+- **Version-Exact Pinning & Anti-Chimera Guard (`transcriptLadder.ts`, `parser.ts`, `cache.ts`, `payloadProjection.ts`, `geneSymbols.ts`)** — distinguishes unversioned matches from `.version` mismatches (`NM_007294.3` vs `.4`), tracks `transcriptBackfilled` so curated defaults (`GENE_TO_DEFAULT_TRANSCRIPT`, including `NM_000335: 'SCN5A'`) never override MANE transcripts or HGVSc cache keys, enforces `expectedCodingChange` consistency on `GENE:c.` queries, prevents secondary genomic cache poisoning, updates `geneSymbol` atomically on overlapping genes, and expands background GeneBe consequence slicing from `20` to `250`.
+- **Coding Sequence Transcript Designation Badge (`CoordinateBreakdownCard.tsx`)** — displays `#coding-transcript-badge` next to the active transcript with `MANE Select`, `MANE Plus Clinical`, `Canonical`, `RefSeq Select`, and `Alternative` styling.
+
+### 📡 Workbench Layout, Query Status & Clinical Predictors
+- **Dedicated Query Status Card (`QueryStatusCard.tsx`, `VariantWorkbench.tsx`)** — replaces the inner purple badge inside `Parsed Coordinates` with a `role="status"` `aria-live="polite"` status card showing `Resolved`, `Partial`, `Warning`, `Ambiguous`, `Unavailable`, `No match`, `Failed`, `Querying`, and `Idle` states with active assembly (`GRCh38` / `GRCh37`), borderless provider chain, degraded provider notices, and accessible spinning Refresh button.
+- **ClinGen SVI Calibrated Predictors (`InSilicoPredictorsCard.tsx`, `useVariantEnrichment.ts`)** — always-expanded single-spine `tabular-nums` layout applying Pejaver et al. (2022) calibrated bands for REVEL and CADD v1.7, model-aware `BayesDel` (`noAF` vs `addAF`) thresholds, fail-safe `'Uncertain'` mapping for unknown labels, atomic `(score, prediction)` updates across providers, `Loading…` / `Unavailable` / `No data` row states, and `title` tooltip on truncated `GeneBe ACMG` criteria.
+- **UI, Theme Contrast & Modal Accessibility (`index.css`, `LiveEnrichmentDetailsCard.tsx`, `PlatformUnavailableModal.tsx`, `PlatformLaunchpad.tsx`, `extension.ts`)** — configured Tailwind v4 `@custom-variant dark` for `:root:not(.light)`, top-aligned `ClinVar Status` with `role="img"` review stars, added copyable `Gene Symbol` (`#copy-gene-symbol-btn`) without false `"Live"` badges on user-supplied symbols, improved light-mode slate contrast, and hardened `PlatformUnavailableModal` focus and capture-phase `Escape` dismissal across re-renders.
+
+### 🧪 Tests & Verification
+- Added `src/__tests__/transcriptLadderAndPredictors.test.tsx` and expanded `modernProviders.test.ts`, `clinvarAutofillAndWorkbench.test.tsx`, `performanceOptimizations.test.ts`, and `wcagAria.test.tsx` (**478 passing unit tests** across **30 files**, `tsc --noEmit` clean, and **11/11 Playwright E2E tests** passing).
+
 ## [2.6.0] — 2026-12-16
 
 ### ⚡ Next-Gen Enrichment Engine & Quota Architecture
