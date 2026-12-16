@@ -76,6 +76,7 @@ describe('GeneBe parser, converter & liftover', () => {
     const parsed = parseGeneBeVariant(payload, 'GRCh38');
     expect(parsed.geneSymbol).toBe('ADGRL1');
     expect(parsed.transcript).toBe('NM_014921.5');
+    expect(parsed.transcriptLabel).toBe('MANE Select');
     expect(parsed.codingChange).toBe('c.4201A>G');
     expect(parsed.proteinChange).toBe('p.Ser1401Gly');
     expect(parsed.rsId).toBe('rs2512696201');
@@ -505,9 +506,9 @@ describe('dbNSFP client, UCSC CADD v1.7 & Per-User Provider Config', () => {
     expect(projectedGb.variants[0].gnomad_genomes_filter).toBe('AC0');
     expect(projectedGb.variants[0].gnomad_genomes_an).toBe(152156);
     expect(projectedGb.variants[0].unused_huge_blob).toBeUndefined();
-    expect(projectedGb.variants[0].consequences).toHaveLength(20);
+    expect(projectedGb.variants[0].consequences).toHaveLength(25);
     expect(projectedGb.variants[0].consequences[0].transcript).toBe('NM_014921.5');
-    expect(projectedGb.variants[0].consequences[0].unused_nested).toBeUndefined();
+    expect(projectedGb.variants[0].consequences.every((c: any) => c.unused_nested === undefined)).toBe(true);
   });
 
   it('rejects hom-ref ProtVar queries, matches multi-candidate ProtVar loci, supports VariantValidator dual-build, and gates dbNSFP/AllofUs platform builders', async () => {
@@ -569,5 +570,201 @@ describe('dbNSFP client, UCSC CADD v1.7 & Per-User Provider Config', () => {
     expect(buildPlatformUrl(indel, dbnsfpAdapter, 'GRCh38')).toBeNull();
     expect(formatAutofillVariantForPlatform(snv, dbnsfpAdapter, 'GRCh37').formatted).toBe('');
     expect(formatAutofillVariantForPlatform(snv, allofusAdapter, 'GRCh37').formatted).toBe('chr7:g.140753336A>T');
+  });
+});
+
+describe('Transcript ladder across providers & projection', () => {
+  it('enforces MANE Select > MANE Plus Clinical > Canonical > RefSeq NM_ across GeneBe, payload projection, VariantValidator, and dbNSFP', () => {
+    // 1. GeneBe: NM_ MANE_Select (canonical: false) beats ENST MANE_Select (canonical: true)
+    const gbManeDual = parseGeneBeVariant({
+      variants: [
+        {
+          chr: '3',
+          pos: 38550890,
+          ref: 'G',
+          alt: 'A',
+          consequences: [
+            {
+              gene_symbol: 'SCN5A',
+              transcript: 'NM_001099404.2',
+              hgvs_c: 'c.5482G>T',
+              hgvs_p: 'p.Ala1828Ser',
+              mane_select: null,
+              mane_plus: 'MANE_Plus_Clinical',
+              canonical: false,
+            },
+            {
+              gene_symbol: 'SCN5A',
+              transcript: 'ENST00000423572.7',
+              hgvs_c: 'c.5479G>T',
+              hgvs_p: 'p.Ala1827Ser',
+              mane_select: 'MANE_Select',
+              mane_plus: null,
+              canonical: true,
+            },
+            {
+              gene_symbol: 'SCN5A',
+              transcript: 'NM_000335.5',
+              hgvs_c: 'c.5479G>T',
+              hgvs_p: 'p.Ala1827Ser',
+              mane_select: 'MANE_Select',
+              mane_plus: null,
+              canonical: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(gbManeDual.transcript).toBe('NM_000335.5');
+    expect(gbManeDual.transcriptLabel).toBe('MANE Select');
+
+    // 1b. GeneBe: MANE Plus Clinical beats plain Canonical
+    const gbPlusVsCanon = parseGeneBeVariant({
+      variants: [
+        {
+          chr: '3',
+          pos: 38550890,
+          ref: 'G',
+          alt: 'A',
+          consequences: [
+            {
+              gene_symbol: 'SCN5A',
+              transcript: 'NM_198056.3',
+              hgvs_c: 'c.5482G>T',
+              hgvs_p: 'p.Ala1828Ser',
+              mane_select: null,
+              mane_plus: null,
+              canonical: true,
+            },
+            {
+              gene_symbol: 'SCN5A',
+              transcript: 'NM_001099404.2',
+              hgvs_c: 'c.5482G>T',
+              hgvs_p: 'p.Ala1828Ser',
+              mane_select: null,
+              mane_plus: 'MANE_Plus_Clinical',
+              canonical: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(gbPlusVsCanon.transcript).toBe('NM_001099404.2');
+    expect(gbPlusVsCanon.transcriptLabel).toBe('MANE Plus Clinical');
+
+    // 1c. GeneBe honors explicit preferredTranscript when available
+    const gbPreferred = parseGeneBeVariant(
+      {
+        variants: [
+          {
+            chr: '3',
+            pos: 38550890,
+            ref: 'G',
+            alt: 'A',
+            consequences: [
+              {
+                gene_symbol: 'SCN5A',
+                transcript: 'NM_000335.5',
+                hgvs_c: 'c.5479G>T',
+                hgvs_p: 'p.Ala1827Ser',
+                mane_select: 'MANE_Select',
+                canonical: false,
+              },
+              {
+                gene_symbol: 'SCN5A',
+                transcript: 'NM_198056.3',
+                hgvs_c: 'c.5482G>T',
+                hgvs_p: 'p.Ala1828Ser',
+                mane_select: null,
+                mane_plus: null,
+                canonical: false,
+              },
+            ],
+          },
+        ],
+      },
+      'GRCh38',
+      'NM_198056.3',
+    );
+    expect(gbPreferred.transcript).toBe('NM_198056.3');
+    expect(gbPreferred.transcriptLabel).toBe('Alternative');
+
+    // 2. Payload projection preserves mane_plus and ranks MANE_Plus_Clinical ahead of Canonical
+    const rawProjected = projectEnrichmentPayload(
+      'api.genebe.net',
+      '/cloud/api-public/v1/variant',
+      {
+        variants: [
+          {
+            chr: '3',
+            pos: 38550890,
+            ref: 'G',
+            alt: 'A',
+            consequences: [
+              ...Array.from({ length: 20 }, (_, i) => ({
+                transcript: `ENST0000000000${i}.1`,
+                canonical: i === 0,
+              })),
+              {
+                transcript: 'NM_001099404.2',
+                mane_plus: 'MANE_Plus_Clinical',
+                canonical: false,
+              },
+            ],
+          },
+        ],
+      },
+    );
+    expect(rawProjected.variants[0].consequences[0].transcript).toBe('NM_001099404.2');
+    expect(rawProjected.variants[0].consequences[0].mane_plus).toBe('MANE_Plus_Clinical');
+
+    // 3. VariantValidator ranks MANE Select ahead of alphabetically-earlier MANE Plus Clinical
+    const vvDual = parseVariantValidatorResponse(
+      {
+        'NM_001374258.1:c.1919T>A': {
+          gene_symbol: 'BRAF',
+          hgvs_transcript_variant: 'NM_001374258.1:c.1919T>A',
+          annotations: { mane_select: false, mane_plus_clinical: true, refseq_select: false },
+          primary_assembly_loci: {
+            grch38: { vcf: { chr: '7', pos: '140753336', ref: 'A', alt: 'T' } },
+          },
+        },
+        'NM_004333.6:c.1799T>A': {
+          gene_symbol: 'BRAF',
+          hgvs_transcript_variant: 'NM_004333.6:c.1799T>A',
+          annotations: { mane_select: true, mane_plus_clinical: false, refseq_select: true },
+          primary_assembly_loci: {
+            grch38: { vcf: { chr: '7', pos: '140753336', ref: 'A', alt: 'T' } },
+          },
+        },
+      },
+      'GRCh38',
+    );
+    expect(vvDual.transcript).toBe('NM_004333.6');
+    expect(vvDual.transcriptLabel).toBe('MANE Select');
+
+    // 4. dbNSFP selects Plus_Clinical ahead of Ensembl_canonical when Select is absent
+    const dbParsed = parseDbnsfpResponse(
+      {
+        tabs: {
+          function_prediction: {
+            rows: [
+              {
+                chr: '3',
+                'pos(1-based)': 38550890,
+                ref: 'G',
+                alt: 'A',
+                Ensembl_transcriptid: 'ENST1;ENST2;ENST3',
+                MANE: 'Irrelevant;Plus_Clinical;.',
+                Ensembl_canonical: '.;.;YES',
+                REVEL_score: '0.1;0.91;0.2',
+              },
+            ],
+          },
+        },
+      },
+      { expectedRef: 'G', expectedAlt: 'A', build: 'GRCh38' },
+    );
+    expect(dbParsed.revelScore).toBe(0.91);
   });
 });

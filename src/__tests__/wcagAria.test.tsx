@@ -6,6 +6,10 @@ import VariantInputSection from '../components/workbench/VariantInputSection';
 import Header from '../components/Header';
 import BottomNavBar, { NavTabId } from '../components/BottomNavBar';
 import SettingsModal from '../components/SettingsModal';
+import PlatformUnavailableModal from '../components/PlatformUnavailableModal';
+import { parseVariant } from '../lib/parser';
+import { INITIAL_PLATFORMS } from '../lib/platforms';
+import { getPlatformUnavailableActionInfo } from '../lib/platformActionHelper';
 import { THEMES } from '../lib/themes';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -315,6 +319,54 @@ describe('WCAG & ARIA Specifications', () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: false, bubbles: true }));
       });
       expect(document.activeElement).toBe(first);
+    });
+  });
+
+  describe('PlatformUnavailableModal Focus & Escape Handling', () => {
+    it('moves focus to the overlay on open and invokes the latest onClose on Escape after re-renders', async () => {
+      const vvAdapter = INITIAL_PLATFORMS.find((p) => p.id === 'variantvalidator')!;
+      const info = getPlatformUnavailableActionInfo({
+        platform: vvAdapter,
+        reason: 'Transcript and coding change required for Variant Validator',
+        parsed: parseVariant('chr16:g.66823281T>C'),
+        genomeBuild: 'GRCh38',
+      });
+
+      const firstOnClose = vi.fn();
+      const secondOnClose = vi.fn();
+
+      await act(async () => {
+        root!.render(
+          <PlatformUnavailableModal
+            info={info}
+            onClose={firstOnClose}
+            activeTheme={testTheme}
+          />
+        );
+      });
+
+      const overlay = container?.querySelector('#platform-unavailable-modal-overlay') as HTMLElement | null;
+      expect(overlay).not.toBeNull();
+      expect(overlay?.getAttribute('tabindex')).toBe('-1');
+      expect(document.activeElement).toBe(overlay);
+
+      // Re-render with a fresh onClose callback reference (simulating progressive enrichment re-renders)
+      await act(async () => {
+        root!.render(
+          <PlatformUnavailableModal
+            info={info}
+            onClose={secondOnClose}
+            activeTheme={testTheme}
+          />
+        );
+      });
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+
+      expect(firstOnClose).not.toHaveBeenCalled();
+      expect(secondOnClose).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -571,7 +571,9 @@ describe('Performance & Bottleneck Optimizations', () => {
     });
 
     expect(container.textContent).toContain('In Silico Predictors');
-    expect(container.textContent).toContain('2 available');
+    expect(container.textContent).not.toContain('available');
+    expect(container.textContent).toContain('29.8');
+    expect(container.textContent).toContain('0.931');
   });
 
   it('tracks provider errors as incomplete, skips 24h caching, and renders Unavailable instead of Not found', async () => {

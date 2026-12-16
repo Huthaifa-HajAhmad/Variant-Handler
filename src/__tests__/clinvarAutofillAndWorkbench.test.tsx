@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../lib/parser';
 import { parseVariantValidatorResponse } from '../hooks/useVariantEnrichment';
 import LiveEnrichmentDetailsCard from '../components/workbench/LiveEnrichmentDetailsCard';
+import InSilicoPredictorsCard from '../components/workbench/InSilicoPredictorsCard';
 import { getPlatformUnavailableActionInfo } from '../lib/platformActionHelper';
 import { resolveActualGeneSymbol, formatMobiDetailsPayload } from '../utils/variantUtils';
 import { findClinVarInputs, fillNCBIForm } from '../content/clinvarForm';
@@ -485,5 +486,173 @@ describe('Source attribution badge & VCF coordinate highlighting', () => {
     expect(container.textContent).toContain('3/1,068,700');
     expect(container.textContent).toContain('ClinVar via GeneBe (may be out of date)');
     expect(container.textContent).toContain('Live ClinVar unavailable — refresh to retry');
+  });
+
+  it('places Query Status in a dedicated top box above Parsed Coordinates, aligns ClinVar Status without justify-between, expands In Silico Predictors, and copies Gene Symbol', async () => {
+    const copySpy = vi.fn();
+    const refreshSpy = vi.fn();
+    const parsed = parseVariant('NM_014921.5(ADGRL1):c.4201A>G');
+
+    await act(async () => {
+      root.render(
+        <VariantWorkbench
+          activeInput="NM_014921.5(ADGRL1):c.4201A>G"
+          setActiveInput={() => {}}
+          parsed={parsed}
+          handleCopyValue={copySpy}
+          copiedId={null}
+          activeTheme={THEMES[0]}
+          triggerAlert={() => {}}
+          genomeBuild="GRCh38"
+          onGenomeBuildChange={() => {}}
+          enrichment={{
+            geneSymbol: 'ADGRL1',
+            rsId: 'rs2512696201',
+            transcript: 'NM_014921.5',
+            transcriptLabel: 'MANE Select',
+            codingChange: 'c.4201A>G',
+            proteinChange: 'p.Ser1401Gly',
+            clinvarSignificance: 'Uncertain Significance',
+            clinvarReview: 'criteria provided, single submitter',
+            caddPhred: 22.4,
+            revelScore: 0.098,
+            amScore: 0.067,
+            amPred: 'Likely benign',
+            bayesDelScore: -0.499,
+            bayesDelPred: 'T',
+            spliceAiScore: 0.01,
+            spliceAiPred: 'Benign',
+            source: 'both',
+            sources: ['genebe', 'variantvalidator', 'protvar', 'clinvar'],
+            fetchedAt: Date.now(),
+          }}
+          enrichmentLoading={false}
+          enrichmentError={null}
+          liveEnrichmentEnabled={true}
+          onRefreshEnrichment={refreshSpy}
+        />,
+      );
+    });
+
+    const statusCard = container.querySelector('#workbench-query-status-card');
+    expect(statusCard).not.toBeNull();
+    expect(statusCard?.textContent).toContain('Query Status');
+    expect(statusCard?.textContent).toContain('Resolved · GRCh38');
+    expect(statusCard?.textContent).toContain('GeneBe + VariantValidator + ProtVar + ClinVar');
+    expect(statusCard?.querySelector('.border-purple-200')).toBeNull();
+
+    const statusIdx = container.textContent!.indexOf('Query Status');
+    const parsedIdx = container.textContent!.indexOf('Parsed Coordinates');
+    expect(statusIdx).toBeGreaterThan(-1);
+    expect(parsedIdx).toBeGreaterThan(statusIdx);
+
+    const refreshBtn = statusCard?.querySelector('button[aria-label="Refresh live annotations"]') as HTMLButtonElement | null;
+    expect(refreshBtn).not.toBeNull();
+    await act(async () => {
+      refreshBtn!.click();
+    });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // Coding Sequence displays transcript badge without polluting Copy Coding Notation clipboard string
+    const txBadge = container.querySelector('#coding-transcript-badge');
+    expect(txBadge).not.toBeNull();
+    expect(txBadge?.textContent).toBe('MANE Select');
+    const copyCodingBtn = container.querySelector('button[title="Copy Coding Notation"]') as HTMLButtonElement | null;
+    expect(copyCodingBtn).not.toBeNull();
+    await act(async () => {
+      copyCodingBtn!.click();
+    });
+    expect(copySpy).toHaveBeenCalledWith('NM_014921.5:c.4201A>G', 'copy-c');
+
+    // Copyable Gene Symbol button copies effective gene symbol
+    const copyGeneBtn = container.querySelector('#copy-gene-symbol-btn') as HTMLButtonElement | null;
+    expect(copyGeneBtn).not.toBeNull();
+    await act(async () => {
+      copyGeneBtn!.click();
+    });
+    expect(copySpy).toHaveBeenCalledWith('ADGRL1', 'copy-gene');
+
+    // In Silico Predictors renders uncollapsed by default, omits available count, expands BayesDel, and aligns tabular scores
+    const predictorsCard = container.querySelector('#in-silico-predictors-card');
+    expect(predictorsCard).not.toBeNull();
+    expect(predictorsCard?.querySelector('button')).toBeNull();
+    expect(predictorsCard?.textContent).not.toContain('available');
+    expect(predictorsCard?.textContent).toContain('Tolerated');
+    expect(predictorsCard?.querySelectorAll('.tabular-nums').length).toBeGreaterThanOrEqual(5);
+    expect(predictorsCard?.textContent).toContain('22.4');
+    expect(predictorsCard?.textContent).toContain('0.098');
+    expect(predictorsCard?.textContent).toContain('0.067');
+    expect(predictorsCard?.textContent).toContain('-0.499');
+    expect(predictorsCard?.textContent).toContain('0.01');
+
+    // Partial degraded provider state surfaces explicitly in Query Status without nested pill borders
+    await act(async () => {
+      root.render(
+        <VariantWorkbench
+          activeInput="NM_014921.5(ADGRL1):c.4201A>G"
+          setActiveInput={() => {}}
+          parsed={parsed}
+          handleCopyValue={copySpy}
+          copiedId={null}
+          activeTheme={THEMES[0]}
+          triggerAlert={() => {}}
+          genomeBuild="GRCh38"
+          onGenomeBuildChange={() => {}}
+          enrichment={{
+            geneSymbol: 'ADGRL1',
+            transcript: 'NM_014921.5',
+            transcriptLabel: 'MANE Select',
+            codingChange: 'c.4201A>G',
+            source: 'both',
+            sources: ['genebe', 'clinvar'],
+            providerStatus: { genebe: 'ok', clinvar: 'ok', allOfUs: 'error' },
+            fetchedAt: Date.now(),
+          }}
+          enrichmentLoading={false}
+          enrichmentError={null}
+          liveEnrichmentEnabled={true}
+        />,
+      );
+    });
+    const partialStatusCard = container.querySelector('#workbench-query-status-card');
+    expect(partialStatusCard?.textContent).toContain('Partial · GRCh38');
+    expect(partialStatusCard?.textContent).toContain('All of Us unavailable');
+
+    // ClinVar Status card uses top-start alignment rather than justify-between gap stretching
+    const clinvarHeading = Array.from(container.querySelectorAll('span')).find(
+      (el) => el.textContent?.trim() === 'ClinVar Status',
+    );
+    const clinvarCell = clinvarHeading?.closest('div.rounded-xl');
+    expect(clinvarCell?.className).toContain('justify-start');
+    expect(clinvarCell?.className).not.toContain('justify-between');
+
+    // Direct standalone checks on InSilicoPredictorsCard & parsedGeneSymbol fallback
+    await act(async () => {
+      root.render(
+        <LiveEnrichmentDetailsCard
+          enrichment={{ source: 'none', fetchedAt: Date.now() }}
+          enrichmentLoading={false}
+          isLight={true}
+          copiedId={null}
+          handleCopyValue={copySpy}
+          parsedGeneSymbol="BRAF"
+        />,
+      );
+    });
+    await act(async () => {
+      (container.querySelector('#copy-gene-symbol-btn') as HTMLButtonElement).click();
+    });
+    expect(copySpy).toHaveBeenCalledWith('BRAF', 'copy-gene');
+
+    await act(async () => {
+      root.render(
+        <InSilicoPredictorsCard
+          enrichment={{ source: 'genebe', fetchedAt: Date.now(), caddPhred: 25.1, revelScore: 0.812 }}
+          isLight={false}
+        />,
+      );
+    });
+    expect(container.textContent).toContain('25.1');
+    expect(container.textContent).toContain('0.812');
   });
 });
