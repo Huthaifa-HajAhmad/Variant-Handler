@@ -9,7 +9,39 @@ import { RotateCw, Layers } from 'lucide-react';
 import { ParsedVariant, parseGenomicHgvs } from '../lib/parser';
 import { GenomeBuild } from '../utils/genomeBuild';
 import { ColorTheme } from '../lib/themes';
-import { EnrichmentData } from '../hooks/useVariantEnrichment';
+import { EnrichmentData, EnrichmentSourceProvider } from '../lib/enrichment/types';
+
+const SOURCE_DISPLAY_NAMES: Record<EnrichmentSourceProvider, string> = {
+  myvariant: 'MyVariant',
+  ensembl: 'Ensembl',
+  clinvar: 'ClinVar',
+};
+
+/**
+ * Formats the attribution badge label from the distinct contributing
+ * providers so MyVariant + Ensembl never claims ClinVar attribution when
+ * ClinVar returned no results.
+ */
+export function formatEnrichmentSourceLabel(
+  enrichment: Pick<EnrichmentData, 'source' | 'sources'>,
+): string {
+  if (enrichment.sources && enrichment.sources.length >= 2) {
+    return enrichment.sources.map((src) => SOURCE_DISPLAY_NAMES[src] ?? src).join(' + ');
+  }
+  switch (enrichment.source) {
+    case 'myvariant':
+      return 'myvariant.info';
+    case 'ensembl':
+      return 'Ensembl';
+    case 'clinvar':
+      return 'ClinVar direct';
+    case 'both':
+      return 'MyVariant + ClinVar';
+    case 'none':
+    default:
+      return 'No annotations found';
+  }
+}
 
 import VariantInputSection from './workbench/VariantInputSection';
 import CoordinateBreakdownCard from './workbench/CoordinateBreakdownCard';
@@ -215,11 +247,7 @@ export default function VariantWorkbench({
                     ? 'text-slate-500 border-slate-200 bg-slate-50'
                     : 'text-slate-400 border-slate-800 bg-slate-900/40'
                 }`}>
-                  {enrichment.source === 'myvariant' && 'myvariant.info'}
-                  {enrichment.source === 'ensembl' && 'Ensembl'}
-                  {enrichment.source === 'clinvar' && 'ClinVar direct'}
-                  {enrichment.source === 'both' && 'MyVariant + ClinVar'}
-                  {enrichment.source === 'none' && 'No annotations found'}
+                  {formatEnrichmentSourceLabel(enrichment)}
                 </span>
               )}
               {onRefreshEnrichment && (

@@ -8,7 +8,7 @@
 import { GenomeBuild, detectGenomeBuild } from '../utils/genomeBuild';
 import { lookupGeneSymbol, findKnownGeneInText, TRANSCRIPT_TO_GENE, GENE_TO_DEFAULT_TRANSCRIPT, isCnvGeneSymbol } from './geneSymbols';
 import { PlatformAdapter, INITIAL_PLATFORMS, hasRealAllele, getMissingDataReason, findPlatformForUrl } from './platforms';
-import { buildPlatformUrl } from './urlBuilders';
+import { buildPlatformUrl, formatAutofillVariantForPlatform } from './urlBuilders';
 
 import { ParsedVariant, GenomicCoordinate } from './parsers/types';
 import { GENOMIC_REGEXES, CODING_TRANSCRIPT_REGEX, PROTEIN_REGEX } from './parsers/regexes';
@@ -19,7 +19,7 @@ export type { GenomeBuild };
 export type { PlatformAdapter };
 export type { ParsedVariant, GenomicCoordinate };
 
-export { INITIAL_PLATFORMS, hasRealAllele, getMissingDataReason, buildPlatformUrl, findPlatformForUrl };
+export { INITIAL_PLATFORMS, hasRealAllele, getMissingDataReason, buildPlatformUrl, formatAutofillVariantForPlatform, findPlatformForUrl };
 export { cleanChrom, computeEndPos, getFormattedVariant };
 
 export const MAX_INPUT_LENGTH = 1000;

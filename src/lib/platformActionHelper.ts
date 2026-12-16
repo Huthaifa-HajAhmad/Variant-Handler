@@ -113,16 +113,27 @@ export function getPlatformUnavailableActionInfo({
 
   if (isHgvsCPlatform) {
     summary = `${platform.name} requires transcript-level notation (HGVSc) with a cDNA coding change (e.g. NM_004360.5:c.1679T>C).`;
-    const inputKind = hasCoords
+    const rawHasCoords = !!rawParsed.chromosome && !!rawParsed.position;
+    const inputKind = rawHasCoords
       ? 'genomic coordinates'
-      : parsed.proteinChange
+      : rawParsed.proteinChange
       ? 'a protein change'
-      : hasGene
+      : rawParsed.geneSymbol
       ? 'a gene symbol'
+      : rawParsed.rsId
+      ? 'a dbSNP rsID'
       : 'a format without transcript information';
-    detail = `Your active variant contains ${inputKind} but no transcript-level change. ${platform.name} validates transcript cDNA alterations, so an explicit transcript and c. change are required.`;
-    if (!hasTranscript) missingRequirements.push('Transcript accession (e.g. NM_...)');
-    if (!hasCoding) missingRequirements.push('cDNA change (e.g. c.1679T>C)');
+    const userProvidedHgvsC = !!rawParsed.transcript && !!rawParsed.codingChange;
+
+    if (!userProvidedHgvsC && hasTranscript && hasCoding) {
+      const resolvedHgvsC = `${parsed.transcript}:${parsed.codingChange}`;
+      detail = `Your active input contains ${inputKind} rather than explicit HGVSc notation. Live Lookup resolved ${resolvedHgvsC} — enter that HGVSc notation in the Workbench to enable ${platform.name}.`;
+      missingRequirements.push(`Explicit HGVSc active input (e.g. ${resolvedHgvsC})`);
+    } else {
+      detail = `Your active variant contains ${inputKind} but no transcript-level change. ${platform.name} validates transcript cDNA alterations, so an explicit transcript and c. change are required.`;
+      if (!hasTranscript) missingRequirements.push('Transcript accession (e.g. NM_...)');
+      if (!hasCoding) missingRequirements.push('cDNA change (e.g. c.1679T>C)');
+    }
 
     actions.push({
       type: 'workbench',

@@ -100,8 +100,11 @@ describe('URL builders — clean fallbacks and query specificity', () => {
     const clinvar = INITIAL_PLATFORMS.find((p) => p.id === 'clinvar')!;
     const url = buildPlatformUrl(r, clinvar, 'GRCh38', { rsId: 'rs113488022' });
 
-    expect(url).toContain(encodeURIComponent('chr7:g.140753336A>T'));
+    expect(url).toContain('/clinvar/search/');
+    expect(url).toContain('variant=7-140753336-A-T');
+    expect(url).toContain('assembly=GRCh38');
     expect(url).not.toContain('rs113488022');
+    expect(url).not.toContain(encodeURIComponent('chr7:g.140753336A>T'));
   });
 
   it('infers dbSNP badge label for rsIDs', () => {

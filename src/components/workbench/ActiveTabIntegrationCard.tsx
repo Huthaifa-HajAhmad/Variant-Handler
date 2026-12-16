@@ -54,7 +54,7 @@ export default function ActiveTabIntegrationCard({
         } else {
           isAutofillGeneActive = true;
         }
-      } else if (hostIs(host, 'varsome.com') || hostIs(host, 'varchat.engenome.com') || hostIs(host, 'genebe.net') || hostIs(host, 'wintervar.wglab.org') || hostIs(host, 'platform.opentargets.org') || hostIs(host, 'variantvalidator.org')) {
+      } else if (hostIs(host, 'varsome.com') || hostIs(host, 'varchat.engenome.com') || hostIs(host, 'genebe.net') || hostIs(host, 'wintervar.wglab.org') || hostIs(host, 'platform.opentargets.org') || hostIs(host, 'variantvalidator.org') || hostIs(host, 'mutalyzer.nl')) {
         isAutofillVariantActive = true;
       } else if (hostIs(host, 'ncbi.nlm.nih.gov')) {
         const isClinVar = path.includes('/clinvar');

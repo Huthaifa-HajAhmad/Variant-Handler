@@ -48,6 +48,22 @@ export default function HighlightedCoordinate({ input, isLight }: HighlightedCoo
     );
   }
 
+  const vcfMatch = clean.match(/^(chr)?([0-9]{1,2}|X|Y|MT?)(?:\([^)]+\))?([-\s])([0-9]+)\s*([-\s])\s*([ACGTN]+)\s*(>|[-\s])\s*([ACGTN]+)$/i);
+  if (vcfMatch) {
+    const [, chrPrefix = '', chrom, sep1, pos, sep2, ref, sep3, alt] = vcfMatch;
+    return (
+      <span className="font-mono text-[11px] inline-flex items-center gap-0.5 tracking-tight break-all select-text">
+        <span className={transcriptCls}>{chrPrefix}{chrom}</span>
+        <span className={colonCls}>{sep1 === '-' ? '-' : ' '}</span>
+        <span className={coordCls}>{pos}</span>
+        <span className={colonCls}>{sep2 === '-' ? '-' : ' '}</span>
+        <span className={refCls}>{ref}</span>
+        <span className={gtCls}>{sep3 === '>' ? '>' : sep3 === '-' ? '-' : ' '}</span>
+        <span className={altCls}>{alt}</span>
+      </span>
+    );
+  }
+
   const simpleProt = clean.match(/^p\.\s*([A-Za-z]{3})([0-9]+)([A-Za-z]{3}|\*)/i);
   if (simpleProt) {
     const [, wild, coord, mut] = simpleProt;

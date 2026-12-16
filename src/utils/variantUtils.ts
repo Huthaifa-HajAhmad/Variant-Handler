@@ -34,6 +34,43 @@ export function inferGeneLabel(input: string, parsed: ParsedVariant): string {
   return 'GENE';
 }
 
+const PSEUDO_GENE_TRANSCRIPT_OR_LOCUS_REGEX = /^(?:chr(?:[0-9]{1,2}|X|Y|MT?)|(?:NM|NR|NC|NG|XM|XR)_\d+(?:\.\d+)?|ENST\d+(?:\.\d+)?)$/i;
+
+function isPseudoGeneLabel(label?: string): boolean {
+  const clean = label?.trim();
+  if (!clean) return true;
+  if (clean === 'GENE' || clean === 'dbSNP') return true;
+  return PSEUDO_GENE_TRANSCRIPT_OR_LOCUS_REGEX.test(clean);
+}
+
+/**
+ * Resolves a real HGNC gene symbol for portal autofill actions (ClinVar, dbSNP,
+ * OncoKB, MobiDetails, etc.). Unlike `inferGeneLabel`, this never synthesizes
+ * display/queue fallback labels such as `"chr19"`, `"dbSNP"`, or `"GENE"`.
+ */
+export function resolveActualGeneSymbol(
+  parsed: ParsedVariant,
+  enrichment?: { geneSymbol?: string; transcript?: string } | null,
+): string | undefined {
+  const enrichedGene = enrichment?.geneSymbol?.trim();
+  if (enrichedGene && !isPseudoGeneLabel(enrichedGene)) return enrichedGene;
+
+  const parsedGene = parsed.geneSymbol?.trim();
+  if (parsedGene && !isPseudoGeneLabel(parsedGene)) return parsedGene;
+
+  if (enrichment?.transcript) {
+    const mapped = lookupGeneSymbol(enrichment.transcript.trim());
+    if (mapped && !isPseudoGeneLabel(mapped)) return mapped;
+  }
+
+  if (parsed.transcript) {
+    const mapped = lookupGeneSymbol(parsed.transcript.trim());
+    if (mapped && !isPseudoGeneLabel(mapped)) return mapped;
+  }
+
+  return undefined;
+}
+
 export interface MobiDetailsPayloadResult {
   value: string;
   isVersionedRefSeq: boolean;
@@ -59,9 +96,10 @@ export function formatMobiDetailsPayload(
       isFallbackGene: false,
     };
   }
-  if (geneSymbol && geneSymbol !== 'GENE') {
+  const cleanGene = geneSymbol?.trim();
+  if (cleanGene && !isPseudoGeneLabel(cleanGene)) {
     return {
-      value: geneSymbol,
+      value: cleanGene,
       isVersionedRefSeq: false,
       isFallbackGene: true,
     };

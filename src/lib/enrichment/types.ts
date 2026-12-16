@@ -8,6 +8,7 @@
 import { ParsedVariant, GenomeBuild } from '../parser';
 
 export type EnrichmentProvider = 'myvariant' | 'vep' | 'clinvar' | 'gnomadV4' | 'alfa';
+export type EnrichmentSourceProvider = 'myvariant' | 'ensembl' | 'clinvar';
 export type ProviderStatus = 'pending' | 'ok' | 'skipped' | 'error';
 
 export interface EnrichmentData {
@@ -39,6 +40,8 @@ export interface EnrichmentData {
   refMismatch?: string;   // Warning message if reference allele mismatches reference genome
   vepError?: string;      // Ensembl VEP mapping warning/error message
   source: 'myvariant' | 'ensembl' | 'clinvar' | 'both' | 'none';
+  /** Distinct contributing annotation providers in canonical display order. */
+  sources?: EnrichmentSourceProvider[];
   fetchedAt: number;      // Unix ms — used for 24 h TTL
   enrichmentComplete?: boolean; // True when all attempted providers finished without error
   providerStatus?: Partial<Record<EnrichmentProvider, ProviderStatus>>;

@@ -31,7 +31,11 @@ export function computeEndPos(pos: string, ref: string, alt: string): string {
   return String(start + Math.max(ref.length, alt.length) - 1);
 }
 
-export function getFormattedVariant(parsed: ParsedVariant, format: string): string {
+export function getFormattedVariant(
+  parsed: ParsedVariant,
+  format: string,
+  targetHostname?: string,
+): string {
   if (!parsed.isValid) return parsed.raw;
 
   const chrom = parsed.chromosome ?? '';
@@ -85,8 +89,11 @@ export function getFormattedVariant(parsed: ParsedVariant, format: string): stri
     }
     case 'custom': {
       if (chrom && pos && ref && alt) {
-        if (typeof window !== 'undefined' && window.location.hostname.includes('ncbi.nlm.nih.gov')) {
-          return `${chrom}-${pos}-${ref}-${alt}`;
+        const effectiveHost =
+          targetHostname ?? (typeof window !== 'undefined' ? window.location.hostname : '');
+        if (effectiveHost.includes('ncbi.nlm.nih.gov')) {
+          const normChrom = chrom === 'M' ? 'MT' : chrom;
+          return `${normChrom}-${pos}-${ref}-${alt}`;
         }
         return `chr${chrom}:g.${pos}${ref}>${alt}`;
       }

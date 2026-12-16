@@ -114,17 +114,38 @@ export const clinvarBuilder: PlatformUrlBuilder = (parsed, adapter, build, enric
   const rsId = enrichment?.rsId || parsed.rsId;
   const hgvsg = enrichment?.hgvsg;
   const hgvsc = (enrichment?.transcript && enrichment?.codingChange) ? `${enrichment.transcript}:${enrichment.codingChange}` : '';
-  const hgvsp = enrichment?.proteinChange;
+  const hgvsp = enrichment?.proteinChange || parsed.proteinChange;
   const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(pos, ref, alt);
+  const normChrom = chrom === 'M' ? 'MT' : chrom;
 
-  const fullHgvsC = parsed.transcript && parsed.codingChange ? `${parsed.transcript}:${parsed.codingChange}` : '';
+  // Preserve explicit RefSeq NC_ genomic notation when supplied by the user.
+  const userSuppliedNc =
+    parsed.transcript?.toUpperCase().startsWith('NC_') && parsed.codingChange
+      ? `${parsed.transcript}:${parsed.codingChange}`
+      : '';
+  if (userSuppliedNc) {
+    return `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(userSuppliedNc)}&vh_clear_filters=true`;
+  }
+
+  // ClinVar's web search rejects UCSC-prefixed chrN:g. notation with 0 results,
+  // whereas gnomAD-style chrom-pos-ref-alt + assembly= on /clinvar/search/ is
+  // ClinVar's documented canonical genomic search syntax.
+  if (normChrom && nPos && isConcreteBase(nRef) && isConcreteBase(nAlt)) {
+    const gnomadVariant = `${normChrom}-${nPos}-${nRef}-${nAlt}`;
+    return `https://www.ncbi.nlm.nih.gov/clinvar/search/?variant=${encodeURIComponent(gnomadVariant)}&assembly=${encodeURIComponent(build)}&vh_clear_filters=true`;
+  }
+
+  const fullHgvsC =
+    parsed.transcript && !parsed.transcript.toUpperCase().startsWith('NC_') && parsed.codingChange
+      ? `${parsed.transcript}:${parsed.codingChange}`
+      : '';
   // Gene-prefixed c. notation whose gene has no curated default transcript
   // (e.g. `ATM:c.5000A>G`): keep the variant in the query instead of degrading
   // to a gene-wide search.
   const geneCodingTerm = !fullHgvsC && gene && parsed.codingChange ? `${gene} ${parsed.codingChange}` : '';
-  const fullHgvsG = chrom && nPos && hasRealAllele(nRef) && hasRealAllele(nAlt) ? `chr${chrom}:g.${nPos}${nRef}>${nAlt}` : '';
+  const ncFromEnrichment = hgvsg && /^NC_\d+/i.test(hgvsg) ? hgvsg : '';
 
-  const variantTerm = fullHgvsG || fullHgvsC || hgvsg || hgvsc || rsId || geneCodingTerm || hgvsp;
+  const variantTerm = fullHgvsC || hgvsc || ncFromEnrichment || rsId || geneCodingTerm || hgvsp;
   if (variantTerm) {
     let queryTerm = variantTerm;
     if (variantTerm === hgvsp && gene) {
@@ -144,19 +165,30 @@ export const dbsnpBuilder: PlatformUrlBuilder = (parsed, adapter, build, enrichm
   const ref = parsed.ref ?? '';
   const alt = parsed.alt ?? '';
   const gene = enrichment?.geneSymbol || parsed.geneSymbol || '';
-  const rsId = enrichment?.rsId || parsed.rsId;
-  const hgvsg = enrichment?.hgvsg;
+  // dbSNP's primary key is rsID: use it first whenever known.
+  const rsId = parsed.rsId || enrichment?.rsId;
   const hgvsc = (enrichment?.transcript && enrichment?.codingChange) ? `${enrichment.transcript}:${enrichment.codingChange}` : '';
-  const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(pos, ref, alt);
+  const { pos: nPos } = normaliseAlleles(pos, ref, alt);
+  const normChrom = chrom === 'M' ? 'MT' : chrom;
+
+  if (rsId) {
+    return `https://www.ncbi.nlm.nih.gov/snp/?term=${encodeURIComponent(rsId)}`;
+  }
+
+  // dbSNP web Entrez returns 0 hits for chrN:g. and dash-VCF formats; official
+  // positional queries use [CHR] + [CPOS] (GRCh38) or [CPOS_GRCH37] (GRCh37).
+  if (normChrom && nPos) {
+    const posTag = build === 'GRCh37' ? 'CPOS_GRCH37' : 'CPOS';
+    return `https://www.ncbi.nlm.nih.gov/snp/?term=${encodeURIComponent(`${normChrom}[CHR] AND ${nPos}[${posTag}]`)}`;
+  }
 
   const fullHgvsC = parsed.transcript && parsed.codingChange ? `${parsed.transcript}:${parsed.codingChange}` : '';
   // Gene-prefixed c. notation whose gene has no curated default transcript
   // (e.g. `ATM:c.5000A>G`): keep the variant in the query instead of degrading
   // to a gene-wide search.
   const geneCodingTerm = !fullHgvsC && gene && parsed.codingChange ? `${gene} ${parsed.codingChange}` : '';
-  const fullHgvsG = chrom && nPos && hasRealAllele(nRef) && hasRealAllele(nAlt) ? `chr${chrom}:g.${nPos}${nRef}>${nAlt}` : '';
 
-  const variantTerm = fullHgvsG || fullHgvsC || hgvsg || hgvsc || rsId || geneCodingTerm;
+  const variantTerm = fullHgvsC || hgvsc || geneCodingTerm;
   if (variantTerm) {
     return `https://www.ncbi.nlm.nih.gov/snp/?term=${encodeURIComponent(variantTerm)}`;
   }
@@ -471,4 +503,179 @@ export function buildPlatformUrl(
 
   const builder = builders.get(adapter.id) || defaultBuilder;
   return builder(effectiveParsed, adapter, effectiveBuild, enrichment);
+}
+
+/**
+ * Formats an active variant + live enrichment payload for in-page search box
+ * autofill on the target portal, returning both the formatted query string and
+ * the enrichment-merged variant so coordinate forms (InterVar, etc.) work when
+ * coords were resolved asynchronously.
+ */
+export function formatAutofillVariantForPlatform(
+  rawParsed: ParsedVariant,
+  adapter: PlatformAdapter | undefined,
+  build: GenomeBuild,
+  enrichment?: {
+    geneSymbol?: string;
+    rsId?: string;
+    hgvsg?: string;
+    proteinChange?: string;
+    codingChange?: string;
+    transcript?: string;
+  } | null,
+  activeInput = '',
+  targetHostname?: string,
+): { formatted: string; effectiveParsed: ParsedVariant; effectiveBuild: GenomeBuild } {
+  const merged = mergeResolvedGenomic(rawParsed, enrichment);
+  const effectiveParsed: ParsedVariant = {
+    ...merged,
+    geneSymbol: merged.geneSymbol || enrichment?.geneSymbol,
+    transcript: merged.transcript || enrichment?.transcript,
+    codingChange: merged.codingChange || enrichment?.codingChange,
+    proteinChange: merged.proteinChange || enrichment?.proteinChange,
+    rsId: merged.rsId || enrichment?.rsId,
+  };
+
+  const effectiveBuild: GenomeBuild = effectiveParsed.genomeBuild ?? build;
+  const chrom = effectiveParsed.chromosome ?? '';
+  const { pos: nPos, ref: nRef, alt: nAlt } = normaliseAlleles(
+    effectiveParsed.position ?? '',
+    effectiveParsed.ref ?? '',
+    effectiveParsed.alt ?? '',
+  );
+  if (effectiveParsed.position && isConcreteBase(nRef) && isConcreteBase(nAlt)) {
+    effectiveParsed.position = nPos;
+    effectiveParsed.ref = nRef;
+    effectiveParsed.alt = nAlt;
+  }
+
+  const normChrom = chrom === 'M' ? 'MT' : chrom;
+  const gene = effectiveParsed.geneSymbol || '';
+  const hgvsp = effectiveParsed.proteinChange || '';
+  const oneLetter = formatOneLetterProtein(hgvsp);
+  const hgvsC =
+    effectiveParsed.transcript &&
+    !effectiveParsed.transcript.toUpperCase().startsWith('NC_') &&
+    effectiveParsed.codingChange
+      ? `${effectiveParsed.transcript}:${effectiveParsed.codingChange}`
+      : '';
+  const geneCodingTerm =
+    !hgvsC && gene && effectiveParsed.codingChange
+      ? `${gene} ${effectiveParsed.codingChange}`
+      : '';
+  const rsId = effectiveParsed.rsId;
+  const cleanRaw = getCleanRaw(effectiveParsed) || activeInput.trim();
+  const hasConcreteGenomic = !!(normChrom && nPos && isConcreteBase(nRef) && isConcreteBase(nAlt));
+
+  let formatted = '';
+  switch (adapter?.id) {
+    case 'clinvar': {
+      const userSuppliedNc =
+        rawParsed.transcript?.toUpperCase().startsWith('NC_') && rawParsed.codingChange
+          ? `${rawParsed.transcript}:${rawParsed.codingChange}`
+          : '';
+      if (userSuppliedNc) {
+        formatted = userSuppliedNc;
+      } else if (hasConcreteGenomic) {
+        formatted = `${normChrom}-${nPos}-${nRef}-${nAlt}`;
+      } else {
+        formatted =
+          hgvsC ||
+          rsId ||
+          geneCodingTerm ||
+          (hgvsp ? (gene ? `${gene} ${hgvsp}` : hgvsp) : '') ||
+          gene ||
+          cleanRaw;
+      }
+      break;
+    }
+    case 'dbsnp': {
+      if (rsId) {
+        formatted = rsId;
+      } else if (normChrom && nPos) {
+        const posTag = effectiveBuild === 'GRCh37' ? 'CPOS_GRCH37' : 'CPOS';
+        formatted = `${normChrom}[CHR] AND ${nPos}[${posTag}]`;
+      } else {
+        formatted = hgvsC || geneCodingTerm || (gene ? `${gene}[gene]` : cleanRaw);
+      }
+      break;
+    }
+    case 'spliceai': {
+      formatted = hasConcreteGenomic ? `chr${chrom}-${nPos}-${nRef}-${nAlt}` : gene || cleanRaw;
+      break;
+    }
+    case 'alphamissense': {
+      formatted = (gene && hgvsp ? `${gene} ${hgvsp}` : '') || gene || hgvsp || hgvsC || cleanRaw;
+      break;
+    }
+    case 'mutalyzer': {
+      const ncHgvs =
+        rawParsed.transcript?.toUpperCase().startsWith('NC_') && rawParsed.codingChange
+          ? `${rawParsed.transcript}:${rawParsed.codingChange}`
+          : '';
+      formatted =
+        hgvsC ||
+        (gene && effectiveParsed.codingChange ? `${gene}:${effectiveParsed.codingChange}` : '') ||
+        ncHgvs ||
+        cleanRaw;
+      break;
+    }
+    case 'variantvalidator': {
+      formatted = hgvsC || getFormattedVariant(effectiveParsed, 'hgvs_c', targetHostname);
+      break;
+    }
+    case 'franklin': {
+      formatted = hasConcreteGenomic ? `chr${chrom}-${nPos}-${nRef}-${nAlt}` : hgvsC || gene || cleanRaw;
+      break;
+    }
+    case 'varsome': {
+      if (usesProteinNotation(rawParsed)) {
+        formatted = (gene && oneLetter ? `${gene}:${oneLetter}` : '') || hgvsC || rsId || gene;
+      } else if (hasConcreteGenomic) {
+        formatted = `chr${chrom}-${nPos}-${nRef}-${nAlt}`;
+      } else {
+        formatted = hgvsC || rsId || gene;
+      }
+      if (!formatted) formatted = cleanRaw;
+      break;
+    }
+    case 'varchat': {
+      formatted =
+        hgvsC ||
+        (gene && effectiveParsed.codingChange?.startsWith('c.')
+          ? `${gene}:${effectiveParsed.codingChange}`
+          : '') ||
+        (gene && hgvsp ? `${gene} ${hgvsp}` : '') ||
+        gene ||
+        cleanRaw;
+      break;
+    }
+    case 'genebe': {
+      if (!usesProteinNotation(rawParsed) && hasConcreteGenomic) {
+        formatted = `${chrom}-${nPos}-${nRef}-${nAlt}`;
+      } else {
+        formatted =
+          hgvsC ||
+          (gene && oneLetter ? `${gene}:p.${oneLetter}` : '') ||
+          gene ||
+          cleanRaw;
+      }
+      break;
+    }
+    case 'opentargets': {
+      formatted =
+        effectiveBuild === 'GRCh38' && hasConcreteGenomic
+          ? `${chrom}_${nPos}_${nRef}_${nAlt}`
+          : gene || cleanRaw;
+      break;
+    }
+    default: {
+      formatted = adapter
+        ? getFormattedVariant(effectiveParsed, adapter.requiredFormat, targetHostname)
+        : activeInput || cleanRaw;
+      break;
+    }
+  }
+
+  return { formatted, effectiveParsed, effectiveBuild };
 }

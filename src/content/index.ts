@@ -5,6 +5,7 @@
  */
 import { hostIs, isMobiDetailsHost } from '../utils/hostMatch';
 import { fillIntervarForm } from './intervarForm';
+import { fillNCBIForm, setNativeInputValue, submitFormSafely } from './clinvarForm';
 import { highlightRow, findMatchingVariantElement } from './highlight';
 
 let isClearFiltersPending = false;
@@ -39,67 +40,10 @@ function isTextEntryInput(el: HTMLInputElement): boolean {
   return !/password|login|sign-?in|email|newsletter|subscri/.test(haystack);
 }
 
-function findVisibleInput(selector: string): HTMLInputElement | null {
-  const elements = Array.from(document.querySelectorAll(selector)) as HTMLInputElement[];
+function findVisibleInput(selector: string): HTMLElement | null {
+  const elements = Array.from(document.querySelectorAll(selector)) as HTMLElement[];
   if (elements.length === 0) return null;
   return elements.find(isElementVisible) ?? null;
-}
-
-function findAssociatedInput(labelEl: HTMLElement): HTMLInputElement | null {
-  if (labelEl.tagName === 'LABEL') {
-    const forId = labelEl.getAttribute('for');
-    if (forId) {
-      const input = document.getElementById(forId) as HTMLInputElement | null;
-      if (input && isTextEntryInput(input)) return input;
-    }
-  }
-  
-  const nested = labelEl.querySelector('input');
-  if (nested && isTextEntryInput(nested as HTMLInputElement)) return nested as HTMLInputElement;
-  
-  // Search within closest container (form-group, row, fieldset, or parent) to avoid grabbing distant inputs
-  const container = labelEl.closest('.form-group, .form-row, .row, tr, fieldset, td') || labelEl.parentElement;
-  if (container) {
-    const inputs = Array.from(container.querySelectorAll('input')) as HTMLInputElement[];
-    const match = inputs.find((inp) => isTextEntryInput(inp) && isElementVisible(inp));
-    if (match) return match;
-  }
-  return null;
-}
-
-function findClinVarInputs(): { variant?: HTMLInputElement, gene?: HTMLInputElement, location?: HTMLInputElement } {
-  const inputs: { variant?: HTMLInputElement, gene?: HTMLInputElement, location?: HTMLInputElement } = {};
-  if (!hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
-    return inputs;
-  }
-
-  // Prefer lightweight semantic label/legend elements first before scanning broader DOM nodes
-  const primaryElements = Array.from(document.querySelectorAll('label, legend')) as HTMLElement[];
-  const scanElements = (elements: HTMLElement[]) => {
-    for (const el of elements) {
-      if (el.children.length > 3) continue;
-      const text = (el.textContent ?? '').trim();
-      if (!text || text.length > 40) continue;
-
-      if (!inputs.variant && /^(Variant|Variant\s*ID|Variant\s*Name|Allele|Variant\s*Description|HGVS)[\s*:?*]*$/i.test(text)) {
-        const input = findAssociatedInput(el);
-        if (input) inputs.variant = input;
-      } else if (!inputs.gene && /^(Gene|Gene\s*Symbol|Gene\s*Name|Gene\(s\)|Gene\s*\(HGNC\))[\s*:?*]*$/i.test(text)) {
-        const input = findAssociatedInput(el);
-        if (input) inputs.gene = input;
-      } else if (!inputs.location && /^(Genomic\s*Location|Location|Coordinates|Genomic\s*Coordinates)[\s*:?*]*$/i.test(text)) {
-        const input = findAssociatedInput(el);
-        if (input) inputs.location = input;
-      }
-    }
-  };
-
-  scanElements(primaryElements);
-  if (!inputs.variant || !inputs.gene) {
-    const secondaryElements = Array.from(document.querySelectorAll('form span, form div')) as HTMLElement[];
-    scanElements(secondaryElements);
-  }
-  return inputs;
 }
 
 function findClinVarClearAllFiltersButton(): HTMLElement | null {
@@ -115,6 +59,12 @@ function findClinVarClearAllFiltersButton(): HTMLElement | null {
     if (firstBtn) return firstBtn;
   }
 
+  // Modern `/clinvar/search/` URLs encode facet filters directly in query params
+  // and always render an inert "Clear filters" sidebar link even with 0 active filters.
+  if (window.location.pathname.toLowerCase().startsWith('/clinvar/search')) {
+    return null;
+  }
+
   const hasFacets = document.querySelector('.facet, .facets, .facet-list, .filter-list, #sidebar') !== null;
   if (!hasFacets) return null;
 
@@ -125,12 +75,28 @@ function findClinVarClearAllFiltersButton(): HTMLElement | null {
   }) ?? null;
 }
 
-function handleClinVarClearFiltersUrl() {
+interface PendingClinVarAutofill {
+  type: 'variant' | 'gene';
+  value: string;
+  genomeBuild?: string;
+}
+
+function handleClinVarClearFiltersUrl(pendingPayload: PendingClinVarAutofill | null) {
   if (!isClearFiltersPending) return;
 
   const tryClear = (): boolean => {
     const clearBtn = findClinVarClearAllFiltersButton();
     if (clearBtn) {
+      if (pendingPayload?.value) {
+        try {
+          sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
+            type: pendingPayload.type,
+            value: pendingPayload.value,
+            genomeBuild: pendingPayload.genomeBuild,
+            timestamp: Date.now(),
+          }));
+        } catch { /* sessionStorage unavailable */ }
+      }
       clearBtn.click();
       isClearFiltersPending = false;
       return true;
@@ -153,41 +119,31 @@ function handlePendingClinVarAutofill() {
   try {
     const pendingStr = sessionStorage.getItem('vh_pending_autofill');
     if (pendingStr) {
+      sessionStorage.removeItem('vh_pending_autofill');
       const pending = JSON.parse(pendingStr);
-      if (pending && Date.now() - pending.timestamp < 10000) {
-        const type = pending.type;
-        const value = pending.value;
-        const clinVarInputs = findClinVarInputs();
-        let targetInput = type === 'variant' ? clinVarInputs.variant : clinVarInputs.gene;
-        if (!targetInput) {
-          targetInput = findSearchInputs()[0] || undefined;
-        }
-        if (targetInput) {
-          const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-          if (nativeSetter) {
-            nativeSetter.call(targetInput, value);
-          } else {
-            targetInput.value = value;
-          }
-          targetInput.dispatchEvent(new Event('input', { bubbles: true }));
-          targetInput.dispatchEvent(new Event('change', { bubbles: true }));
-
-          const form = targetInput.form;
-          if (form) {
-            try { (form as any).requestSubmit(); }
-            catch { form.submit(); }
-          }
+      if (pending && Date.now() - pending.timestamp < 10000 && pending.value) {
+        const mode = pending.type === 'gene' ? 'gene' : 'variant';
+        const res = fillNCBIForm({
+          mode,
+          value: String(pending.value),
+          genomeBuild: pending.genomeBuild,
+        });
+        if (res.submitForm) {
+          submitFormSafely(res.submitForm);
+        } else if (res.navigateUrl) {
+          window.location.assign(res.navigateUrl);
         }
       }
-      sessionStorage.removeItem('vh_pending_autofill');
     }
   } catch (err) {
     console.warn('[VariantHandler] Error handling pending autofill:', err);
-    sessionStorage.removeItem('vh_pending_autofill');
+    try { sessionStorage.removeItem('vh_pending_autofill'); } catch { /* ignore */ }
   }
 }
 
-function findSearchInputs(): HTMLInputElement[] {
+type SearchInputElement = HTMLInputElement | HTMLTextAreaElement;
+
+function findSearchInputs(): SearchInputElement[] {
   const hostname = window.location.hostname;
 
   if (hostIs(hostname, 'gnomad.broadinstitute.org')) {
@@ -201,13 +157,13 @@ function findSearchInputs(): HTMLInputElement[] {
     return el ? [el] : [];
   }
   if (hostIs(hostname, 'spliceailookup.broadinstitute.org')) {
-    const el = findVisibleInput('input[id="search-box"]');
+    const el = findVisibleInput('input[id="search-box"]') as SearchInputElement | null;
     return el ? [el] : [];
   }
   if (hostIs(hostname, 'alphamissense.hegelab.org')) {
-    const el = findVisibleInput('input[id="search_input"]') || 
-               findVisibleInput('input[id="identifier"]') || 
-               findVisibleInput('input[id="uniprot_id"]');
+    const el = (findVisibleInput('input[id="search_input"]') ||
+               findVisibleInput('input[id="identifier"]') ||
+               findVisibleInput('input[id="uniprot_id"]')) as SearchInputElement | null;
     return el ? [el] : [];
   }
   if (hostIs(hostname, 'franklin.genoox.com')) {
@@ -220,7 +176,7 @@ function findSearchInputs(): HTMLInputElement[] {
       'input[type="search"]',
     ];
     for (const selector of selectors) {
-      const el = findVisibleInput(selector);
+      const el = findVisibleInput(selector) as SearchInputElement | null;
       if (el) return [el];
     }
   }
@@ -235,7 +191,7 @@ function findSearchInputs(): HTMLInputElement[] {
       'input[type="search"]',
     ];
     for (const selector of selectors) {
-      const el = findVisibleInput(selector);
+      const el = findVisibleInput(selector) as SearchInputElement | null;
       if (el) return [el];
     }
     // OncoKB's search is a react-select: its <input> carries no `type` and no
@@ -247,34 +203,62 @@ function findSearchInputs(): HTMLInputElement[] {
     return anyInput ? [anyInput] : [];
   }
   if (hostIs(hostname, 'variantvalidator.org')) {
-    const el = findVisibleInput('#variant_id') ||
+    const el = (findVisibleInput('#variant_id') ||
                findVisibleInput('textarea#variant_id') ||
                findVisibleInput('input[name="variant_id"]') ||
-               findVisibleInput('input#variant_description');
+               findVisibleInput('textarea[name="variant_id"]') ||
+               findVisibleInput('input#variant_description') ||
+               findVisibleInput('textarea#variant_description')) as SearchInputElement | null;
     return el ? [el] : [];
   }
+  if (hostIs(hostname, 'mutalyzer.nl')) {
+    const selectors = [
+      'input#description',
+      'textarea#description',
+      'input[name="description"]',
+      'textarea[name="description"]',
+      'input[placeholder*="HGVS" i]',
+      'input[placeholder*="variant" i]',
+      'input[placeholder*="description" i]',
+    ];
+    for (const selector of selectors) {
+      const el = findVisibleInput(selector) as SearchInputElement | null;
+      if (el) return [el];
+    }
+  }
+  if (hostIs(hostname, 'platform.opentargets.org')) {
+    const selectors = [
+      'input[placeholder*="Search" i]',
+      'input[aria-label*="Search" i]',
+      'input[type="search"]',
+    ];
+    for (const selector of selectors) {
+      const el = findVisibleInput(selector) as SearchInputElement | null;
+      if (el) return [el];
+    }
+  }
   if (hostIs(hostname, 'wintervar.wglab.org')) {
-    const el = findVisibleInput('input[name="pos"]');
+    const el = findVisibleInput('input[name="pos"]') as SearchInputElement | null;
     return el ? [el] : [];
   }
   if (hostIs(hostname, 'varsome.com')) {
-    const el = findVisibleInput('input#search') ||
+    const el = (findVisibleInput('input#search') ||
                findVisibleInput('input[name="query"]') ||
-               findVisibleInput('input[type="text"]');
+               findVisibleInput('input[type="text"]')) as SearchInputElement | null;
     return el ? [el] : [];
   }
   if (hostIs(hostname, 'varchat.engenome.com')) {
-    const el = findVisibleInput('input[placeholder*="variant" i]') ||
+    const el = (findVisibleInput('input[placeholder*="variant" i]') ||
                findVisibleInput('input[placeholder*="HGVS" i]') ||
                findVisibleInput('input[type="text"]') ||
-               Array.from(document.querySelectorAll('input')).find(el => isElementVisible(el) && isTextEntryInput(el));
+               Array.from(document.querySelectorAll('input')).find(el => isElementVisible(el) && isTextEntryInput(el))) as SearchInputElement | null;
     return el ? [el] : [];
   }
   if (hostIs(hostname, 'genebe.net')) {
-    const el = findVisibleInput('input[placeholder*="Search" i]') ||
+    const el = (findVisibleInput('input[placeholder*="Search" i]') ||
                findVisibleInput('input[placeholder*="variant" i]') ||
                findVisibleInput('input[name*="search" i]') ||
-               findVisibleInput('input[type="text"]');
+               findVisibleInput('input[type="text"]')) as SearchInputElement | null;
     return el ? [el] : [];
   }
   if (hostIs(hostname, 'ncbi.nlm.nih.gov')) {
@@ -288,7 +272,7 @@ function findSearchInputs(): HTMLInputElement[] {
       '.search-form input[type="text"]',
     ];
     for (const selector of selectors) {
-      const el = findVisibleInput(selector);
+      const el = findVisibleInput(selector) as SearchInputElement | null;
       if (el) return [el];
     }
   }
@@ -301,29 +285,18 @@ function findSearchInputs(): HTMLInputElement[] {
       'input[type="search"]',
     ];
     for (const selector of selectors) {
-      const el = findVisibleInput(selector);
+      const el = findVisibleInput(selector) as SearchInputElement | null;
       if (el) return [el];
     }
   }
 
-  const inputs = Array.from(document.querySelectorAll('input[type="text"], input[type="search"]')) as HTMLInputElement[];
-  const visible = inputs.find(input => isElementVisible(input) && input.getBoundingClientRect().width > 50);
+  const inputs = Array.from(document.querySelectorAll('input, textarea')) as SearchInputElement[];
+  const visible = inputs.find(el =>
+    isElementVisible(el) &&
+    el.getBoundingClientRect().width > 50 &&
+    (el.tagName === 'TEXTAREA' || isTextEntryInput(el as HTMLInputElement)),
+  );
   return visible ? [visible] : [];
-}
-
-/** Sets an input's value with the native setter so React/Angular register the change. */
-function setNativeInputValue(inputEl: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const proto = (typeof window.HTMLTextAreaElement !== 'undefined' && inputEl instanceof window.HTMLTextAreaElement)
-    ? window.HTMLTextAreaElement.prototype
-    : window.HTMLInputElement.prototype;
-  const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-  if (nativeSetter) {
-    nativeSetter.call(inputEl, value);
-  } else {
-    inputEl.value = value;
-  }
-  inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-  inputEl.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 
@@ -341,6 +314,9 @@ function siteLabel(): string {
   if (hostIs(host, 'franklin.genoox.com')) return 'Franklin';
   if (hostIs(host, 'gnomad.broadinstitute.org')) return 'gnomAD';
   if (hostIs(host, 'genome.ucsc.edu')) return 'UCSC';
+  if (hostIs(host, 'mutalyzer.nl')) return 'Mutalyzer';
+  if (hostIs(host, 'variantvalidator.org')) return 'VariantValidator';
+  if (hostIs(host, 'platform.opentargets.org')) return 'Open Targets';
   if (isMobiDetailsHost(host)) return 'MobiDetails';
   return host;
 }
@@ -351,8 +327,8 @@ function siteLabel(): string {
  * to the sidepanel so the user is never left waiting without feedback.
  */
 function withSearchInput(
-  pick: () => HTMLInputElement | undefined | null,
-  onSuccess: (inputEl: HTMLInputElement) => void,
+  pick: () => SearchInputElement | undefined | null,
+  onSuccess: (inputEl: SearchInputElement) => void,
   onFailure: () => void,
   attemptNo = 0,
 ): void {
@@ -425,11 +401,11 @@ function maybeSetFranklinAssembly(genomeBuild?: string): void {
   setFranklinAssembly(genomeBuild);
 }
 
-function findAndHighlightProteinChange(proteinChange: string): boolean {
+function findAndHighlightProteinChange(proteinChange: string, fallbackTerms?: string[]): boolean {
   const root = document.body || document.documentElement;
   if (!root) return false;
 
-  const matchElement = findMatchingVariantElement(root, proteinChange);
+  const matchElement = findMatchingVariantElement(root, proteinChange, fallbackTerms);
   if (matchElement) {
     matchElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
@@ -442,42 +418,86 @@ function findAndHighlightProteinChange(proteinChange: string): boolean {
   return false;
 }
 
+function submitUcscPositionForm(posInput: HTMLInputElement | null): void {
+  const goById = document.getElementById('hgtGoButton') ?? document.getElementById('gbtGoButton');
+  if (goById) { (goById as HTMLElement).click(); return; }
+
+  const form = posInput?.form ?? document.querySelector<HTMLFormElement>('form[action*="hgTracks"]');
+  const goByName = form?.querySelector<HTMLElement>('input[name="hgt.goButton"]');
+  if (goByName) { goByName.click(); return; }
+
+  const goByAttr = form?.querySelector<HTMLElement>(
+    'input[name*="goButton"], input[value="go" i]'
+  );
+  if (goByAttr) { goByAttr.click(); return; }
+
+  submitFormSafely(form);
+}
+
 // ── Message Listener ─────────────────────────────────────────────────────────
 
 if (isContextValid()) {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'AUTOFILL_VARIANT') {
+      const formatted = String(message.value ?? '');
+
+      if (hostIs(window.location.hostname, 'wintervar.wglab.org')) {
+        try {
+          if (fillIntervarForm(message.genomeBuild, message.coordinates)) {
+            sendResponse({ success: true });
+          } else {
+            sendResponse({ success: false, error: 'InterVar needs chromosome, position, ref and alt alleles.' });
+          }
+        } catch (err) {
+          sendResponse({ success: false, error: String(err) });
+        }
+        return false;
+      }
+
+      if (hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
+        try {
+          const hasTerm = new URLSearchParams(window.location.search).has('term');
+          if (hasTerm) {
+            const clearBtn = findClinVarClearAllFiltersButton();
+            if (clearBtn) {
+              sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
+                type: 'variant',
+                value: formatted,
+                genomeBuild: message.genomeBuild,
+                timestamp: Date.now()
+              }));
+              clearBtn.click();
+              sendResponse({ success: true });
+              return false;
+            }
+          }
+
+          const ncbiRes = fillNCBIForm({
+            mode: 'variant',
+            value: formatted,
+            genomeBuild: message.genomeBuild,
+          });
+          if (ncbiRes.handled) {
+            sendResponse({ success: ncbiRes.success });
+            if (ncbiRes.submitForm || ncbiRes.navigateUrl) {
+              setTimeout(() => {
+                if (ncbiRes.submitForm) submitFormSafely(ncbiRes.submitForm);
+                else if (ncbiRes.navigateUrl) window.location.assign(ncbiRes.navigateUrl);
+              }, 20);
+            }
+            return false;
+          }
+        } catch (err) {
+          console.error('[VariantHandler] ClinVar autofill failed:', err);
+          sendResponse({ success: false, error: String(err) });
+          return false;
+        }
+      }
+
       withSearchInput(
-        () => findClinVarInputs().variant || findSearchInputs()[0],
+        () => findSearchInputs()[0],
         (inputEl) => {
-          const formatted = message.value;
           try {
-            if (hostIs(window.location.hostname, 'wintervar.wglab.org')) {
-              if (fillIntervarForm(message.genomeBuild, message.coordinates)) {
-                sendResponse({ success: true });
-                return;
-              }
-              sendResponse({ success: false, error: 'InterVar needs chromosome, position, ref and alt alleles.' });
-              return;
-            }
-
-            if (hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
-              const hasTerm = new URLSearchParams(window.location.search).has('term');
-              if (hasTerm) {
-                const clearBtn = findClinVarClearAllFiltersButton();
-                if (clearBtn) {
-                  sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
-                    type: 'variant',
-                    value: formatted,
-                    timestamp: Date.now()
-                  }));
-                  clearBtn.click();
-                  sendResponse({ success: true });
-                  return;
-                }
-              }
-            }
-
             const isUCSC = hostIs(window.location.hostname, 'genome.ucsc.edu');
             if (isUCSC) {
               const posInput = (
@@ -486,41 +506,12 @@ if (isContextValid()) {
               ) as HTMLInputElement | null;
 
               if (posInput) {
-                posInput.value = formatted;
-                posInput.dispatchEvent(new Event('input', { bubbles: true }));
-                posInput.dispatchEvent(new Event('change', { bubbles: true }));
+                setNativeInputValue(posInput, formatted);
               }
-
-              const trySubmit = () => {
-                const goById = document.getElementById('hgtGoButton') ?? document.getElementById('gbtGoButton');
-                if (goById) { (goById as HTMLElement).click(); return; }
-
-                const form = posInput?.form;
-                const goByName = form?.querySelector<HTMLElement>('input[name="hgt.goButton"]');
-                if (goByName) { goByName.click(); return; }
-
-                const goByAttr = form?.querySelector<HTMLElement>(
-                  'input[name*="goButton"], input[value="go" i]'
-                );
-                if (goByAttr) { goByAttr.click(); return; }
-
-                if (form) {
-                  try { (form as any).requestSubmit(); }
-                  catch { form.submit(); }
-                }
-              };
-              setTimeout(trySubmit, 80);
+              setTimeout(() => submitUcscPositionForm(posInput), 80);
             } else {
               setNativeInputValue(inputEl, formatted);
               maybeSetFranklinAssembly(message.genomeBuild);
-
-              if (hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
-                const form = inputEl.form;
-                if (form) {
-                  try { (form as any).requestSubmit(); }
-                  catch { form.submit(); }
-                }
-              }
             }
             sendResponse({ success: true });
           } catch (err) {
@@ -532,50 +523,67 @@ if (isContextValid()) {
       );
       return true; // sendResponse may fire after the SPA-render retry window
     } else if (message.type === 'AUTOFILL_GENE') {
-      withSearchInput(
-        () => findClinVarInputs().gene || findSearchInputs()[0],
-        (inputEl) => {
-          const geneSymbol = message.value;
-          try {
-            if (hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
-              const hasTerm = new URLSearchParams(window.location.search).has('term');
-              if (hasTerm) {
-                const clearBtn = findClinVarClearAllFiltersButton();
-                if (clearBtn) {
-                  sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
-                    type: 'gene',
-                    value: `${geneSymbol}[gene]`,
-                    timestamp: Date.now()
-                  }));
-                  clearBtn.click();
-                  sendResponse({ success: true });
-                  return;
-                }
-              }
-            }
+      const geneSymbol = String(message.value ?? '');
 
+      if (hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
+        try {
+          const hasTerm = new URLSearchParams(window.location.search).has('term');
+          if (hasTerm) {
+            const clearBtn = findClinVarClearAllFiltersButton();
+            if (clearBtn) {
+              sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
+                type: 'gene',
+                value: geneSymbol,
+                genomeBuild: message.genomeBuild,
+                timestamp: Date.now()
+              }));
+              clearBtn.click();
+              sendResponse({ success: true });
+              return false;
+            }
+          }
+
+          const ncbiRes = fillNCBIForm({
+            mode: 'gene',
+            value: geneSymbol,
+            genomeBuild: message.genomeBuild,
+          });
+          if (ncbiRes.handled) {
+            sendResponse({ success: ncbiRes.success });
+            if (ncbiRes.submitForm || ncbiRes.navigateUrl) {
+              setTimeout(() => {
+                if (ncbiRes.submitForm) submitFormSafely(ncbiRes.submitForm);
+                else if (ncbiRes.navigateUrl) window.location.assign(ncbiRes.navigateUrl);
+              }, 20);
+            }
+            return false;
+          }
+        } catch (err) {
+          console.error('[VariantHandler] ClinVar gene autofill failed:', err);
+          sendResponse({ success: false, error: String(err) });
+          return false;
+        }
+      }
+
+      withSearchInput(
+        () => findSearchInputs()[0],
+        (inputEl) => {
+          try {
             const isUCSC = hostIs(window.location.hostname, 'genome.ucsc.edu');
             if (isUCSC) {
+              let primaryPosInput: HTMLInputElement | null = null;
               const related = document.querySelectorAll('input[name="position"], input[name="hgt.positionInput"], #positionInput');
               related.forEach((el) => {
                 const input = el as HTMLInputElement;
+                if (!primaryPosInput) primaryPosInput = input;
                 input.focus();
-                input.value = geneSymbol;
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                input.dispatchEvent(new Event('change', { bubbles: true }));
+                setNativeInputValue(input, geneSymbol);
                 input.blur();
               });
+              setTimeout(() => submitUcscPositionForm(primaryPosInput), 80);
             } else {
               setNativeInputValue(inputEl, geneSymbol);
               maybeSetFranklinAssembly(message.genomeBuild);
-
-              if (hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
-                const form = inputEl.form;
-                if (form) {
-                  try { (form as any).requestSubmit(); }
-                  catch { form.submit(); }
-                }
-              }
             }
             sendResponse({ success: true });
           } catch (err) {
@@ -587,9 +595,12 @@ if (isContextValid()) {
       );
       return true; // sendResponse may fire after the SPA-render retry window
     } else if (message.type === 'FIND_VARIANT') {
-      const proteinChange = message.value;
+      const proteinChange = typeof message.value === 'string' ? message.value : '';
+      const fallbackTerms = Array.isArray(message.fallbackTerms)
+        ? message.fallbackTerms.filter((t: unknown): t is string => typeof t === 'string')
+        : undefined;
       try {
-        const found = findAndHighlightProteinChange(proteinChange);
+        const found = findAndHighlightProteinChange(proteinChange, fallbackTerms);
         sendResponse({ success: found });
       } catch (err) {
         sendResponse({ success: false, error: String(err) });
@@ -606,7 +617,16 @@ if (isContextValid()) {
     const params = new URLSearchParams(window.location.search);
     if (!params.has('vh_clear_filters')) return;
 
-    const termVal = params.get('term') || '';
+    const variantParam = params.get('variant') || '';
+    const geneParam = params.get('gene') || '';
+    const termParam = params.get('term') || '';
+    const assemblyParam = params.get('assembly') || undefined;
+    const pendingPayload: PendingClinVarAutofill | null = geneParam
+      ? { type: 'gene', value: geneParam, genomeBuild: assemblyParam }
+      : (variantParam || termParam)
+      ? { type: 'variant', value: variantParam || termParam, genomeBuild: assemblyParam }
+      : null;
+
     let authorised = false;
     try {
       // Ask the background (trusted context) whether the extension itself
@@ -626,17 +646,10 @@ if (isContextValid()) {
     window.history.replaceState(null, '', window.location.pathname + (newSearch ? '?' + newSearch : ''));
 
     if (!authorised) return;
-    if (termVal) {
-      sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
-        type: 'variant',
-        value: termVal,
-        timestamp: Date.now()
-      }));
-    }
 
     if (hostIs(window.location.hostname, 'ncbi.nlm.nih.gov')) {
       isClearFiltersPending = true;
-      handleClinVarClearFiltersUrl();
+      handleClinVarClearFiltersUrl(pendingPayload);
     }
   }
 

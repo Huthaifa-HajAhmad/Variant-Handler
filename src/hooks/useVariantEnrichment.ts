@@ -15,7 +15,7 @@ import { resolveClinVarDirect, ClinVarDirectResult } from '../lib/clinvarDirect'
 import { resolveGnomadV4 } from '../lib/ucscGnomad';
 import { resolveNcbiAlfa } from '../lib/ncbiAlfa';
 
-import { EnrichmentData, EnrichmentProvider, UseVariantEnrichmentResult, InFlightEntry } from '../lib/enrichment/types';
+import { EnrichmentData, EnrichmentProvider, EnrichmentSourceProvider, UseVariantEnrichmentResult, InFlightEntry } from '../lib/enrichment/types';
 import {
   memoryCache,
   cacheReady,
@@ -142,6 +142,23 @@ async function formatCdnaBoundsError(
   return clearMsg;
 }
 
+const CANONICAL_SOURCE_ORDER: readonly EnrichmentSourceProvider[] = ['myvariant', 'ensembl', 'clinvar'];
+
+function addEnrichmentSource(target: EnrichmentData, provider: EnrichmentSourceProvider): void {
+  const nextSet = new Set<EnrichmentSourceProvider>(target.sources ?? []);
+  if (target.source !== 'none' && target.source !== 'both') {
+    nextSet.add(target.source);
+  }
+  nextSet.add(provider);
+  target.sources = CANONICAL_SOURCE_ORDER.filter((p) => nextSet.has(p));
+
+  if (target.source === 'none') {
+    target.source = provider;
+  } else if (target.source !== provider) {
+    target.source = 'both';
+  }
+}
+
 /** Selects the highest-priority VEP transcript consequence and merges it into `target`. */
 function applyVepConsequences(
   vepArr: any[],
@@ -266,11 +283,7 @@ function applyVepConsequences(
   }
 
   if (target.geneSymbol || target.codingChange) {
-    if (target.source === 'none') {
-      target.source = 'ensembl';
-    } else if (target.source === 'myvariant' || target.source === 'clinvar') {
-      target.source = 'both';
-    }
+    addEnrichmentSource(target, 'ensembl');
   }
 
   return true;
@@ -509,12 +522,8 @@ export function useVariantEnrichment(
               let refMismatch: string | undefined;
               let refMismatchProbe: ParsedVariant | undefined;
 
-              const mergeSource = (provider: 'myvariant' | 'ensembl' | 'clinvar') => {
-                if (enrichmentData.source === 'none') {
-                  enrichmentData.source = provider;
-                } else if (enrichmentData.source !== provider) {
-                  enrichmentData.source = 'both';
-                }
+              const mergeSource = (provider: EnrichmentSourceProvider) => {
+                addEnrichmentSource(enrichmentData, provider);
               };
 
               const publishProgress = () => {
@@ -525,6 +534,7 @@ export function useVariantEnrichment(
                 ) {
                   setEnrichment({
                     ...enrichmentData,
+                    ...(enrichmentData.sources ? { sources: [...enrichmentData.sources] } : {}),
                     providerStatus: { ...providerStatus },
                   });
                 }
@@ -1170,6 +1180,7 @@ export function useVariantEnrichment(
               enrichmentData.enrichmentComplete = !hasProviderError;
               const finalSnapshot: EnrichmentData = {
                 ...enrichmentData,
+                ...(enrichmentData.sources ? { sources: [...enrichmentData.sources] } : {}),
                 providerStatus: { ...providerStatus },
               };
 

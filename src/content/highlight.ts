@@ -90,8 +90,20 @@ function buildProteinSearchTerms(proteinChange: string): string[] {
 export function findMatchingVariantElement(
   root: Document | HTMLElement,
   proteinChange: string,
+  fallbackTerms?: string[],
 ): HTMLElement | null {
-  const lowerTerms = buildProteinSearchTerms(proteinChange);
+  const proteinTerms = buildProteinSearchTerms(proteinChange);
+  const seen = new Set(proteinTerms);
+  const lowerTerms = [...proteinTerms];
+  if (fallbackTerms) {
+    for (const raw of fallbackTerms) {
+      const clean = raw.trim().toLowerCase();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        lowerTerms.push(clean);
+      }
+    }
+  }
   if (lowerTerms.length === 0) return null;
 
   const exactPriority = new Map<string, number>();

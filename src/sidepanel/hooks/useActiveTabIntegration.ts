@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ParsedVariant, INITIAL_PLATFORMS, getFormattedVariant, buildPlatformUrl, findPlatformForUrl } from '../../lib/parser';
+import { ParsedVariant, INITIAL_PLATFORMS, buildPlatformUrl, findPlatformForUrl, formatAutofillVariantForPlatform } from '../../lib/parser';
 import { GenomeBuild } from '../../utils/genomeBuild';
 import { EnrichmentData } from '../../hooks/useVariantEnrichment';
-import { inferGeneLabel, formatMobiDetailsPayload } from '../../utils/variantUtils';
+import { resolveActualGeneSymbol, formatMobiDetailsPayload } from '../../utils/variantUtils';
 import { hostIs, isMobiDetailsHost } from '../../utils/hostMatch';
 
 /**
@@ -18,6 +18,34 @@ function normaliseTabUrl(url?: string): string {
   } catch {
     return url.toLowerCase();
   }
+}
+
+function navigateTabToSafeHost(
+  tabId: number,
+  currentTabUrl: string | undefined,
+  targetUrl: string,
+  expectedDomain: string,
+  alreadyMsg: string,
+  openedMsg: string,
+  triggerAlert: (msg: string, durationMs?: number) => void,
+): boolean {
+  try {
+    if (!hostIs(new URL(targetUrl).hostname, expectedDomain)) {
+      triggerAlert('Blocked unexpected destination host.');
+      return false;
+    }
+  } catch {
+    triggerAlert('Blocked malformed URL.');
+    return false;
+  }
+  if (normaliseTabUrl(currentTabUrl) === normaliseTabUrl(targetUrl)) {
+    triggerAlert(alreadyMsg);
+    return true;
+  }
+  chrome.tabs.update(tabId, { url: targetUrl }, () => {
+    triggerAlert(openedMsg);
+  });
+  return true;
 }
 
 interface UseActiveTabIntegrationProps {
@@ -107,42 +135,40 @@ export function useActiveTabIntegration({
       try {
         const parsedUrl = new URL(activeTab.url);
         const adapter = findPlatformForUrl(parsedUrl, INITIAL_PLATFORMS);
-        const formatted = adapter ? getFormattedVariant(parsed, adapter.requiredFormat) : activeInput;
+        const currentEnrichment = enrichmentRef.current;
+        const { formatted, effectiveParsed, effectiveBuild } = formatAutofillVariantForPlatform(
+          parsed,
+          adapter,
+          genomeBuild,
+          currentEnrichment,
+          activeInput,
+          parsedUrl.hostname,
+        );
         const coordinates = {
-          chromosome: parsed.chromosome,
-          position: parsed.position,
-          ref: parsed.ref,
-          alt: parsed.alt,
+          chromosome: effectiveParsed.chromosome,
+          position: effectiveParsed.position,
+          ref: effectiveParsed.ref,
+          alt: effectiveParsed.alt,
         };
 
         // OncoKB's search box is an opaque react-select widget, so try the
         // in-page fill first; if the page has no scriptable search box, fall
         // back to navigating to the canonical gene/alteration page.
         if (adapter?.id === 'oncokb') {
-          const build = parsed.genomeBuild ?? genomeBuild;
-
           const openCanonicalPage = (): void => {
             let attempts = 0;
             const attempt = (): void => {
-              const target = buildPlatformUrl(parsed, adapter, build, enrichmentRef.current);
+              const target = buildPlatformUrl(parsed, adapter, effectiveBuild, enrichmentRef.current);
               if (target) {
-                // Defence in depth: only navigate to OncoKB itself.
-                try {
-                  if (!hostIs(new URL(target).hostname, 'oncokb.org')) {
-                    triggerAlert('Blocked unexpected destination host.');
-                    return;
-                  }
-                } catch {
-                  triggerAlert('Blocked malformed URL.');
-                  return;
-                }
-                if (normaliseTabUrl(activeTab.url) === normaliseTabUrl(target)) {
-                  triggerAlert('Already showing this variant in OncoKB.');
-                  return;
-                }
-                chrome.tabs.update(activeTab.id!, { url: target }, () => {
-                  triggerAlert('Opened variant page in OncoKB.');
-                });
+                navigateTabToSafeHost(
+                  activeTab.id!,
+                  activeTab.url,
+                  target,
+                  'oncokb.org',
+                  'Already showing this variant in OncoKB.',
+                  'Opened variant page in OncoKB.',
+                  triggerAlert,
+                );
                 return;
               }
               // Live lookup may still be resolving the gene — wait briefly.
@@ -159,7 +185,7 @@ export function useActiveTabIntegration({
 
           chrome.tabs.sendMessage(
             activeTab.id!,
-            { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: build, coordinates },
+            { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: effectiveBuild, coordinates },
             (response) => {
               const lastError = chrome.runtime.lastError;
               if (!lastError && response && response.success) {
@@ -172,19 +198,50 @@ export function useActiveTabIntegration({
           return;
         }
 
+        // Open Targets only mounts its search input when the header modal is open;
+        // fall back to opening the direct search URL when the input is closed.
+        if (adapter?.id === 'opentargets') {
+          chrome.tabs.sendMessage(
+            activeTab.id!,
+            { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: effectiveBuild, coordinates },
+            (response) => {
+              const lastError = chrome.runtime.lastError;
+              if (!lastError && response && response.success) {
+                triggerAlert('Variant autofilled in Open Targets search box!');
+                return;
+              }
+              const target = buildPlatformUrl(parsed, adapter, effectiveBuild, enrichmentRef.current);
+              if (target) {
+                navigateTabToSafeHost(
+                  activeTab.id!,
+                  activeTab.url,
+                  target,
+                  'platform.opentargets.org',
+                  'Already showing this variant in Open Targets.',
+                  'Opened variant search in Open Targets.',
+                  triggerAlert,
+                );
+              } else {
+                triggerAlert('Open Targets requires GRCh38 coordinates or a resolved gene symbol.');
+              }
+            },
+          );
+          return;
+        }
+
         // MobiDetails strictly requires versioned RefSeq (e.g. NM_015506.3:c.364C>A)
         // or a pure gene symbol. Unversioned or raw GENE:c.XXX triggers portal errors.
         const isMobiDetails = adapter?.id === 'mobidetails' || isMobiDetailsHost(parsedUrl.hostname);
         if (isMobiDetails) {
-          const currentTx = enrichmentRef.current?.transcript || parsed.transcript;
-          const currentCoding = enrichmentRef.current?.codingChange || parsed.codingChange;
-          const currentGene = enrichmentRef.current?.geneSymbol || parsed.geneSymbol || inferGeneLabel(activeInput, parsed);
+          const currentTx = currentEnrichment?.transcript || effectiveParsed.transcript;
+          const currentCoding = currentEnrichment?.codingChange || effectiveParsed.codingChange;
+          const currentGene = resolveActualGeneSymbol(effectiveParsed, currentEnrichment);
           const payload = formatMobiDetailsPayload(currentTx, currentCoding, currentGene, activeInput);
 
           if (payload.isVersionedRefSeq) {
             chrome.tabs.sendMessage(
               activeTab.id,
-              { type: 'AUTOFILL_VARIANT', value: payload.value, genomeBuild: parsed.genomeBuild ?? genomeBuild, coordinates },
+              { type: 'AUTOFILL_VARIANT', value: payload.value, genomeBuild: effectiveBuild, coordinates },
               (response) => {
                 const lastError = chrome.runtime.lastError;
                 if (lastError) {
@@ -202,8 +259,8 @@ export function useActiveTabIntegration({
           if (payload.isFallbackGene) {
             chrome.tabs.sendMessage(
               activeTab.id,
-              { type: 'AUTOFILL_VARIANT', value: payload.value, genomeBuild: parsed.genomeBuild ?? genomeBuild, coordinates },
-              (response) => {
+              { type: 'AUTOFILL_VARIANT', value: payload.value, genomeBuild: effectiveBuild, coordinates },
+              () => {
                 const lastError = chrome.runtime.lastError;
                 const destHost = isMobiDetailsHost(parsedUrl.hostname) ? parsedUrl.hostname : 'mobidetails.chu-montpellier.fr';
                 if (lastError) {
@@ -222,7 +279,7 @@ export function useActiveTabIntegration({
           return;
         }
 
-        chrome.tabs.sendMessage(activeTab.id, { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: parsed.genomeBuild ?? genomeBuild, coordinates }, (response) => {
+        chrome.tabs.sendMessage(activeTab.id, { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: effectiveBuild, coordinates }, (response) => {
           const lastError = chrome.runtime.lastError;
           if (lastError) {
             triggerAlert('Could not communicate with tab search input. Please refresh the active tab and try again.');
@@ -239,8 +296,8 @@ export function useActiveTabIntegration({
   }, [parsed, activeInput, genomeBuild, triggerAlert]);
 
   const handleAutofillGene = useCallback(() => {
-    const geneSymbol = enrichment?.geneSymbol || parsed.geneSymbol || inferGeneLabel(activeInput, parsed);
-    if (!geneSymbol || geneSymbol === 'GENE') {
+    const geneSymbol = resolveActualGeneSymbol(parsed, enrichmentRef.current);
+    if (!geneSymbol) {
       triggerAlert('No gene symbol resolved.');
       return;
     }
@@ -286,12 +343,22 @@ export function useActiveTabIntegration({
         }
       });
     });
-  }, [enrichment, parsed, activeInput, genomeBuild, triggerAlert]);
+  }, [parsed, genomeBuild, triggerAlert]);
 
   const handleHighlightInTab = useCallback(() => {
-    const pChange = enrichment?.proteinChange || parsed.proteinChange;
-    if (!pChange) {
-      triggerAlert('No protein alteration mapped.');
+    const currentEnrichment = enrichmentRef.current;
+    const pChange = currentEnrichment?.proteinChange || parsed.proteinChange || '';
+    const tx = currentEnrichment?.transcript || parsed.transcript;
+    const cChange = currentEnrichment?.codingChange || parsed.codingChange;
+    const rsId = currentEnrichment?.rsId || parsed.rsId;
+    const fallbackTerms = [
+      tx && cChange ? `${tx}:${cChange}` : '',
+      cChange || '',
+      rsId || '',
+    ].filter(Boolean);
+
+    if (!pChange && fallbackTerms.length === 0) {
+      triggerAlert('No protein alteration or coding variant mapped.');
       return;
     }
     if (typeof chrome === 'undefined' || !chrome.tabs) {
@@ -304,7 +371,7 @@ export function useActiveTabIntegration({
         triggerAlert('No active tab found.');
         return;
       }
-      chrome.tabs.sendMessage(activeTab.id, { type: 'FIND_VARIANT', value: pChange }, (response) => {
+      chrome.tabs.sendMessage(activeTab.id, { type: 'FIND_VARIANT', value: pChange, fallbackTerms }, (response) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
           triggerAlert('Could not communicate with tab table. Please refresh the active tab and try again.');
@@ -315,7 +382,7 @@ export function useActiveTabIntegration({
         }
       });
     });
-  }, [enrichment, parsed, triggerAlert]);
+  }, [parsed, triggerAlert]);
 
   return {
     activeTabUrl,
