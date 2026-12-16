@@ -22,8 +22,8 @@ test.describe('Variant Handler Extension Smoke Suite', () => {
     await expect(grch38Btn).toBeVisible();
     await expect(grch37Btn).toBeVisible();
 
-    // 4. Verify main navigation bar
-    const bottomNav = workbenchPage.getByRole('navigation', { name: 'Main Navigation' });
+    // 4. Verify main navigation bar (ARIA tablist role for tab children)
+    const bottomNav = workbenchPage.getByRole('tablist', { name: 'Main Navigation' });
     await expect(bottomNav).toBeVisible();
 
     // 5. Verify core navigation tabs
