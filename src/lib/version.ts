@@ -3,7 +3,7 @@
  * Single source of truth for all frontend UI components and badge notifications.
  */
 
-export const APP_VERSION = '2.5.0';
+export const APP_VERSION = '2.5.1';
 
 /**
  * Version-scoped localStorage key so every release automatically
@@ -27,20 +27,20 @@ export const LATEST_RELEASE: ReleaseNote = {
   date: '2026-12-16',
   highlights: [
     {
-      title: '⚡ 10x+ Parallel Enrichment Engine',
-      desc: 'Fires MyVariant, Ensembl VEP, ClinVar direct, UCSC gnomAD v4, and ALFA concurrently with native hg38 assembly support, progressive streaming, and background payload projection.',
+      title: '🧬 Minus-Strand VEP Fix',
+      desc: 'Requests vcf_string=1 and reverse-complements minus-strand Ensembl VEP alleles so minus-strand genes (such as ADGRL1, BRAF, BRCA1) map to true forward-strand genomic coordinates, gnomAD, and MyVariant predictors.',
     },
     {
-      title: '🎯 Native ClinVar, dbSNP & Portal Autofill',
-      desc: 'Targets ClinVar dedicated variant and gene fields with stale-field clearing, emits gnomAD-style /clinvar/search/ and Entrez CPOS queries, and merges live enrichment into active tab autofill.',
+      title: '🎯 Direct ClinVar VCV & RefSeq Routing',
+      desc: 'Routes ClinVar lookups straight to /clinvar/variation/<UID>/ when matched live, converts genomic SNVs/MNVs to assembly-exact RefSeq NC_ HGVSg on /clinvar/?term=, and splits gene + c. change across the 3-box search form to bypass ClinVar [VARNAME] and hyphen-splitting failures.',
     },
     {
-      title: '🔍 Single-Pass Highlighting & Truthful Attribution',
-      desc: 'Replaces quadratic DOM text scans with a visibility-aware TreeWalker highlighter supporting coding/rsID fallbacks, VCF dash syntax coloring, and accurate multi-provider source badges.',
+      title: '🔬 Offline Parenthesized Gene Extraction',
+      desc: 'Extracts parenthesized HGNC gene symbols from ClinVar labels such as NM_014921.5(ADGRL1):c.4201A>G immediately in the local parser while ignoring genome build annotations.',
     },
     {
-      title: '🧪 Hardened MV3 Lifecycle & E2E Coverage',
-      desc: 'Secures filter-clearing handoffs with nonce registration, guards CNV loading resets and 429 retries, and verifies 459 unit tests plus 11 Playwright extension E2E checks.',
+      title: '📊 Accurate gnomAD vs. ALFA Status',
+      desc: 'Decouples transient NCBI ALFA HTTP 502 errors from the gnomAD (AC/AN) card so empty gnomAD lookups honestly show Not found in gnomAD and core results remain cached.',
     },
   ],
 };

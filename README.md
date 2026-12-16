@@ -11,7 +11,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black)](https://react.dev/)
 [![Manifest V3](https://img.shields.io/badge/Chrome_Extension-MV3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Tests](https://img.shields.io/badge/Tests-459%20passing-10b981)](./src/__tests__/parser.test.ts)
+[![Tests](https://img.shields.io/badge/Tests-462%20passing-10b981)](./src/__tests__/parser.test.ts)
 
 </div>
 
@@ -85,7 +85,7 @@ One-click launch to 16 partner databases with automatic format translation:
 | UCSC Genome Browser | `chrN:start-end` (correct range for indels) |
 | SpliceAI Lookup | `chrN-pos-ref-alt` |
 | AlphaMissense | Raw input (custom search) |
-| ClinVar (NCBI) | `chrom-pos-ref-alt` + `assembly` (`/clinvar/search/`), RefSeq HGVS, rsID, or `GENE[gene]` |
+| ClinVar (NCBI) | Direct `/clinvar/variation/<UID>`, RefSeq `NC_:g.` / `NM_:c.`, rsID, or `GENE[gene]` |
 | dbSNP (NCBI) | `rsID`, `chrom[CHR] AND pos[CPOS\|CPOS_GRCH37]`, HGVS, or `GENE[gene]` |
 | Mutalyzer | Raw input (HGVS checker) |
 | VariantValidator | HGVSc `transcript:c.change` |

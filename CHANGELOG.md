@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [2.5.1] — 2026-12-16
+
+### 🛠️ Critical Fixes
+- **Minus-Strand Ensembl VEP Complement Fix (`useVariantEnrichment.ts`)** — requested `vcf_string=1` on VEP HGVS endpoints and reverse-complemented `allele_string` when `strand === -1`, fixing inverted transcript-strand genomic coordinates (e.g., `NM_014921.5(ADGRL1):c.4201A>G` -> `chr19:g.14151082T>C`) and restoring MyVariant in-silico predictors (`dbnsfp`), UCSC gnomAD lookups, and portal coordinate links for minus-strand genes.
+- **Direct ClinVar VCV & RefSeq `NC_` Routing (`clinvarDirect.ts`, `urlBuilders.ts`, `useActiveTabIntegration.ts`, `clinvarForm.ts`)** — captured ClinVar `uid` (`clinvarVariationId`) and `vcvAccession` from live summaries to route both Launchpad and active-tab ClinVar autofill directly to `https://www.ncbi.nlm.nih.gov/clinvar/variation/<uid>/` when resolved. For uncached or genomic inputs, converts coordinates into assembly-exact 25-chromosome RefSeq `NC_` HGVSg (`toRefSeqGenomicHgvs`) on `/clinvar/?term=`, preserves user `NM_:c.` notation, and separates `gene` + short `c.`/`p.` changes when populating ClinVar's 3-box `/clinvar/search/` form—bypassing ClinVar's `[VARNAME]` 0-hit bug and hyphen-splitting tokenizer (`19-pos-ref-alt`). Included full query params in `normaliseTabUrl` so active-tab ClinVar navigation is never suppressed.
+- **Offline Parenthesized Gene Extraction (`regexes.ts`, `parser.ts`)** — captured parenthesized HGNC symbols in notations such as `NM_014921.5(ADGRL1):c.4201A>G` synchronously offline while ignoring genome build annotations (`GRCh38`/`GRCh37`/`hg38`/`hg19`).
+- **Decoupled ALFA Failures from gnomAD Display & Caching (`LiveEnrichmentDetailsCard.tsx`, `useVariantEnrichment.ts`)** — prevented transient HTTP `502` errors on NCBI ALFA (`api.ncbi.nlm.nih.gov`) from mislabeling an empty `gnomAD (AC/AN)` cell as `Unavailable — refresh to retry` or blocking 24h caching of core provider annotations.
+
+### 🧪 Tests
+- Updated ClinVar builder expectations in `parserHardening.test.ts` and added regression coverage in `clinvarAutofillAndWorkbench.test.tsx` for minus-strand VEP extraction, parenthesized gene parsing, `/clinvar/variation/` and RefSeq `NC_` routing, 3-box ClinVar form separation, and gnomAD-vs-ALFA error decoupling (**462 passing unit tests** across **28 files**, plus **11 Playwright E2E tests**).
+
 ## [2.5.0] — 2026-12-16
 
 ### ⚡ Performance & Runtime Architecture
