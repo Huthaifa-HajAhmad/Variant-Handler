@@ -286,12 +286,34 @@ export function fillNCBIForm(options: NcbiAutofillOptions): NcbiAutofillResult {
       if (inputs.location) setNativeInputValue(inputs.location, '');
       setNativeInputValue(inputs.variant, trimmed);
       syncClinVarAssembly(inputs.variant.form ?? doc, options.genomeBuild);
-      return { handled: true, success: true, submitForm: inputs.variant.form };
+      if (inputs.variant.form) {
+        return { handled: true, success: true, submitForm: inputs.variant.form };
+      }
+      if (isClinVarPath) {
+        return {
+          handled: true,
+          success: true,
+          navigateUrl: buildClinVarSearchFallbackUrl('variant', trimmed, options.genomeBuild, origin),
+        };
+      }
+      return { handled: true, success: false };
     }
     if (inputs.term) {
+      if (inputs.gene) setNativeInputValue(inputs.gene, '');
+      if (inputs.location) setNativeInputValue(inputs.location, '');
       setNativeInputValue(inputs.term, trimmed);
       syncClinVarAssembly(inputs.term.form ?? doc, options.genomeBuild);
-      return { handled: true, success: true, submitForm: inputs.term.form };
+      if (inputs.term.form) {
+        return { handled: true, success: true, submitForm: inputs.term.form };
+      }
+      if (isClinVarPath) {
+        return {
+          handled: true,
+          success: true,
+          navigateUrl: buildClinVarSearchFallbackUrl('variant', trimmed, options.genomeBuild, origin),
+        };
+      }
+      return { handled: true, success: false };
     }
     if (isClinVarPath) {
       return {
@@ -311,12 +333,32 @@ export function fillNCBIForm(options: NcbiAutofillOptions): NcbiAutofillResult {
     if (inputs.location) setNativeInputValue(inputs.location, '');
     setNativeInputValue(inputs.gene, bareGene);
     syncClinVarAssembly(inputs.gene.form ?? doc, options.genomeBuild);
-    return { handled: true, success: true, submitForm: inputs.gene.form };
+    if (inputs.gene.form) {
+      return { handled: true, success: true, submitForm: inputs.gene.form };
+    }
+    if (isClinVarPath) {
+      return {
+        handled: true,
+        success: true,
+        navigateUrl: buildClinVarSearchFallbackUrl('gene', bareGene, options.genomeBuild, origin),
+      };
+    }
+    return { handled: true, success: false };
   }
   if (inputs.term && !inputs.variant) {
     setNativeInputValue(inputs.term, `${bareGene}[gene]`);
     syncClinVarAssembly(inputs.term.form ?? doc, options.genomeBuild);
-    return { handled: true, success: true, submitForm: inputs.term.form };
+    if (inputs.term.form) {
+      return { handled: true, success: true, submitForm: inputs.term.form };
+    }
+    if (isClinVarPath) {
+      return {
+        handled: true,
+        success: true,
+        navigateUrl: buildClinVarSearchFallbackUrl('gene', bareGene, options.genomeBuild, origin),
+      };
+    }
+    return { handled: true, success: false };
   }
   if (isClinVarPath) {
     return {

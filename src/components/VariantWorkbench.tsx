@@ -17,6 +17,15 @@ const SOURCE_DISPLAY_NAMES: Record<EnrichmentSourceProvider, string> = {
   clinvar: 'ClinVar',
 };
 
+/** Resolves the visual tone key consistently from `sources` before legacy `source`. */
+export function getEnrichmentSourceTone(
+  enrichment: Pick<EnrichmentData, 'source' | 'sources'>,
+): EnrichmentData['source'] {
+  if (enrichment.sources && enrichment.sources.length >= 2) return 'both';
+  if (enrichment.sources && enrichment.sources.length === 1) return enrichment.sources[0];
+  return enrichment.source;
+}
+
 /**
  * Formats the attribution badge label from the distinct contributing
  * providers so MyVariant + Ensembl never claims ClinVar attribution when
@@ -28,7 +37,8 @@ export function formatEnrichmentSourceLabel(
   if (enrichment.sources && enrichment.sources.length >= 2) {
     return enrichment.sources.map((src) => SOURCE_DISPLAY_NAMES[src] ?? src).join(' + ');
   }
-  switch (enrichment.source) {
+  const effectiveSource = getEnrichmentSourceTone(enrichment);
+  switch (effectiveSource) {
     case 'myvariant':
       return 'myvariant.info';
     case 'ensembl':
@@ -225,21 +235,23 @@ export default function VariantWorkbench({
                   Lookup failed
                 </span>
               )}
-              {!enrichmentLoading && !enrichmentError && enrichment && (
+              {!enrichmentLoading && !enrichmentError && enrichment && (() => {
+                const sourceTone = getEnrichmentSourceTone(enrichment);
+                return (
                 <span className={`text-[9px] font-medium px-2 py-0.5 rounded-full border font-mono ${
-                  enrichment.source === 'myvariant'
+                  sourceTone === 'myvariant'
                     ? isLight
                       ? 'text-indigo-700 border-indigo-200 bg-indigo-50/80'
                       : 'text-indigo-300 border-indigo-800 bg-indigo-950/40'
-                    : enrichment.source === 'ensembl'
+                    : sourceTone === 'ensembl'
                     ? isLight
                       ? 'text-teal-700 border-teal-200 bg-teal-50/80'
                       : 'text-teal-300 border-teal-800 bg-teal-950/40'
-                    : enrichment.source === 'clinvar'
+                    : sourceTone === 'clinvar'
                     ? isLight
                       ? 'text-sky-700 border-sky-200 bg-sky-50/80'
                       : 'text-sky-300 border-sky-800 bg-sky-950/40'
-                    : enrichment.source === 'both'
+                    : sourceTone === 'both'
                     ? isLight
                       ? 'text-purple-700 border-purple-200 bg-purple-50/80'
                       : 'text-purple-300 border-purple-800 bg-purple-950/40'
@@ -249,7 +261,8 @@ export default function VariantWorkbench({
                 }`}>
                   {formatEnrichmentSourceLabel(enrichment)}
                 </span>
-              )}
+                );
+              })()}
               {onRefreshEnrichment && (
                 <button
                   onClick={onRefreshEnrichment}

@@ -5,6 +5,30 @@
  * Ensembl VEP, and background chrome.runtime messaging.
  */
 
+const MIN_RETRY_AFTER_SEC = 1;
+const MAX_RETRY_AFTER_SEC = 120;
+
+/**
+ * Parses an HTTP `Retry-After` header (integer seconds or IMF-fixdate / HTTP-date)
+ * and clamps the delay to `[1, 120]` seconds so both the MV3 service worker and
+ * direct-fetch fallback apply identical rate-limit backoff bounds.
+ */
+export function parseRetryAfterSeconds(headerValue: string | null | undefined, defaultSec = 5): number {
+  let seconds = defaultSec;
+  if (headerValue) {
+    const trimmed = headerValue.trim();
+    if (/^\d+$/.test(trimmed)) {
+      seconds = parseInt(trimmed, 10);
+    } else {
+      const parsedDate = Date.parse(trimmed);
+      if (!isNaN(parsedDate)) {
+        seconds = Math.ceil((parsedDate - Date.now()) / 1000);
+      }
+    }
+  }
+  return Math.min(Math.max(MIN_RETRY_AFTER_SEC, seconds), MAX_RETRY_AFTER_SEC);
+}
+
 /**
  * Returns a Promise that resolves after `ms` milliseconds, or rejects with an
  * AbortError when the supplied AbortController's signal aborts. Used to make the

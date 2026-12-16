@@ -1,16 +1,7 @@
 import React from 'react';
 import { Check, Copy } from 'lucide-react';
 import { EnrichmentData } from '../../hooks/useVariantEnrichment';
-
-function reviewStars(review: string): number {
-  const r = review.toLowerCase();
-  if (r.includes('practice guideline'))                        return 4;
-  if (r.includes('expert panel'))                              return 3;
-  if (r.includes('criteria provided') && r.includes('conflicting')) return 1;
-  if (r.includes('criteria provided'))                         return 2;
-  if (r.includes('no criteria'))                               return 1;
-  return 0;
-}
+import { getReviewStars } from '../../lib/enrichment/responseParsers';
 
 function clinvarSignificanceBadge(sig?: string, isLight = true): { bg: string; text: string; border: string } {
   if (!sig) return { bg: 'bg-slate-50', text: 'text-slate-500', border: 'border-slate-200' };
@@ -306,13 +297,13 @@ export default function LiveEnrichmentDetailsCard({
                 <span className={`text-[11px] font-semibold px-1.5 py-0.2 rounded border capitalize truncate ${clinvarBadge.bg} ${clinvarBadge.text} ${clinvarBadge.border}`}>
                   {enrichment.clinvarSignificance}
                 </span>
-                {reviewStars(enrichment.clinvarReview || '') > 0 && (
+                {getReviewStars(enrichment.clinvarReview) > 0 && (
                   <span className="flex gap-px shrink-0">
                     {Array.from({ length: 4 }).map((_, i) => (
                       <span
                         key={i}
                         className={`text-[8.5px] ${
-                          i < reviewStars(enrichment.clinvarReview || '')
+                          i < getReviewStars(enrichment.clinvarReview)
                             ? isLight ? 'text-amber-500' : 'text-amber-400'
                             : isLight ? 'text-slate-300' : 'text-slate-700'
                         }`}

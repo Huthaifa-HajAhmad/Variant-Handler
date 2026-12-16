@@ -27,6 +27,7 @@ import {
   type KeyValueArea,
 } from './pendingNav';
 import { projectEnrichmentPayload } from './payloadProjection';
+import { parseRetryAfterSeconds } from '../lib/enrichment/networkServices';
 
 const BACKGROUND_FETCH_TIMEOUT_MS = 20_000;
 
@@ -73,15 +74,23 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message && message.type === 'REGISTER_PENDING_NAV' && typeof message.url === 'string') {
-      registerPendingNav(pendingNavArea, message.url)
+      const token = typeof message.token === 'string' && message.token ? message.token : undefined;
+      Promise.all([
+        registerPendingNav(pendingNavArea, message.url),
+        ...(token ? [registerPendingNav(pendingNavArea, token)] : []),
+      ])
         .then(() => sendResponse({ success: true }))
         .catch((err) => sendResponse({ success: false, error: String(err?.message || err) }));
       return true; // async response
     }
 
     if (message && message.type === 'CONSUME_PENDING_NAV' && typeof message.url === 'string') {
-      consumePendingNav(pendingNavArea, message.url)
-        .then((authorised) => sendResponse({ success: true, authorised }))
+      const token = typeof message.token === 'string' && message.token ? message.token : undefined;
+      Promise.all([
+        consumePendingNav(pendingNavArea, message.url),
+        ...(token ? [consumePendingNav(pendingNavArea, token)] : []),
+      ])
+        .then(([byUrl, byToken]) => sendResponse({ success: true, authorised: Boolean(byUrl || byToken) }))
         .catch(() => sendResponse({ success: true, authorised: false })); // fail closed
       return true; // async response
     }
@@ -143,20 +152,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       })
         .then(async (res) => {
           if (res.status === 429) {
-            const retryAfterHeader = res.headers.get('Retry-After');
-            let retryAfterVal = 10;
-            if (retryAfterHeader) {
-              const parsedSec = parseInt(retryAfterHeader, 10);
-              if (!isNaN(parsedSec)) {
-                retryAfterVal = Math.max(1, parsedSec);
-              } else {
-                const parsedDate = Date.parse(retryAfterHeader);
-                if (!isNaN(parsedDate)) {
-                  retryAfterVal = Math.max(1, Math.ceil((parsedDate - Date.now()) / 1000));
-                }
-              }
-            }
-            return { is429: true, retryAfter: Math.min(Math.max(1, retryAfterVal), 120) };
+            return {
+              is429: true,
+              retryAfter: parseRetryAfterSeconds(res.headers.get('Retry-After'), 10),
+            };
           }
           if (!res.ok) {
             if (res.status === 404) {

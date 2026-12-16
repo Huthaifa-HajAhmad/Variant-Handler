@@ -525,7 +525,7 @@ export function formatAutofillVariantForPlatform(
   } | null,
   activeInput = '',
   targetHostname?: string,
-): { formatted: string; effectiveParsed: ParsedVariant; effectiveBuild: GenomeBuild } {
+): { formatted: string; effectiveParsed: ParsedVariant; effectiveBuild: GenomeBuild; autofillMode: 'variant' | 'gene' } {
   const merged = mergeResolvedGenomic(rawParsed, enrichment);
   const effectiveParsed: ParsedVariant = {
     ...merged,
@@ -568,6 +568,7 @@ export function formatAutofillVariantForPlatform(
   const hasConcreteGenomic = !!(normChrom && nPos && isConcreteBase(nRef) && isConcreteBase(nAlt));
 
   let formatted = '';
+  let autofillMode: 'variant' | 'gene' = 'variant';
   switch (adapter?.id) {
     case 'clinvar': {
       const userSuppliedNc =
@@ -579,13 +580,21 @@ export function formatAutofillVariantForPlatform(
       } else if (hasConcreteGenomic) {
         formatted = `${normChrom}-${nPos}-${nRef}-${nAlt}`;
       } else {
-        formatted =
+        const specificTerm =
           hgvsC ||
           rsId ||
           geneCodingTerm ||
-          (hgvsp ? (gene ? `${gene} ${hgvsp}` : hgvsp) : '') ||
-          gene ||
-          cleanRaw;
+          (hgvsp ? (gene ? `${gene} ${hgvsp}` : hgvsp) : '');
+        if (specificTerm) {
+          formatted = specificTerm;
+        } else if (gene) {
+          // Gene-only / CNV shorthands (e.g. ERBB2 amplification) must target
+          // ClinVar's dedicated `gene` field rather than poisoning `variant`.
+          formatted = gene;
+          autofillMode = 'gene';
+        } else {
+          formatted = cleanRaw;
+        }
       }
       break;
     }
@@ -677,5 +686,5 @@ export function formatAutofillVariantForPlatform(
     }
   }
 
-  return { formatted, effectiveParsed, effectiveBuild };
+  return { formatted, effectiveParsed, effectiveBuild, autofillMode };
 }

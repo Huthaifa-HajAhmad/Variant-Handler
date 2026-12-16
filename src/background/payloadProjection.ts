@@ -12,9 +12,17 @@
 export function projectEnrichmentPayload(hostname: string, pathname: string, data: any): any {
   if (
     hostname === 'api.ncbi.nlm.nih.gov' &&
-    pathname.startsWith('/variation/v0/refsnp/') &&
-    Array.isArray(data?.primary_snapshot_data?.allele_annotations)
+    pathname.startsWith('/variation/v0/refsnp/')
   ) {
+    if (!Array.isArray(data?.primary_snapshot_data?.allele_annotations)) {
+      return {
+        primary_snapshot_data: {
+          allele_annotations: [],
+        },
+        ...(typeof data?.error === 'string' && data.error ? { error: data.error } : {}),
+      };
+    }
+
     const projectedAnnotations = data.primary_snapshot_data.allele_annotations
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .map((ann: any) => {

@@ -240,13 +240,29 @@ export default function SidepanelView() {
 
       if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.create) {
         // ClinVar's clear-filters handoff is only honoured for extension-opened
-        // navigations; register the normalised target for the background to
-        // validate when the content script loads.
+        // navigations; register a nonce + normalised target in session storage
+        // and await confirmation before opening the tab to eliminate registration races.
         if (item.url.includes('vh_clear_filters')) {
           try {
-            const target = new URL(item.url);
-            target.searchParams.delete('vh_clear_filters');
-            chrome.runtime.sendMessage({ type: 'REGISTER_PENDING_NAV', url: target.href });
+            const nonce =
+              typeof globalThis.crypto?.randomUUID === 'function'
+                ? globalThis.crypto.randomUUID()
+                : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+            const launchTarget = new URL(item.url);
+            launchTarget.searchParams.set('vh_clear_filters', nonce);
+            const cleanTarget = new URL(item.url);
+            cleanTarget.searchParams.delete('vh_clear_filters');
+
+            if (chrome.runtime && chrome.runtime.sendMessage) {
+              chrome.runtime.sendMessage(
+                { type: 'REGISTER_PENDING_NAV', url: cleanTarget.href, token: `nonce:${nonce}` },
+                () => {
+                  void chrome.runtime?.lastError;
+                  chrome.tabs.create({ url: launchTarget.href });
+                },
+              );
+              return;
+            }
           } catch { /* malformed URL already rejected above */ }
         }
         chrome.tabs.create({ url: item.url });

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { ParsedVariant, INITIAL_PLATFORMS, buildPlatformUrl, findPlatformForUrl, formatAutofillVariantForPlatform } from '../../lib/parser';
+import { mergeResolvedGenomic } from '../../lib/platforms';
 import { GenomeBuild } from '../../utils/genomeBuild';
 import { EnrichmentData } from '../../hooks/useVariantEnrichment';
 import { resolveActualGeneSymbol, formatMobiDetailsPayload } from '../../utils/variantUtils';
@@ -136,7 +137,7 @@ export function useActiveTabIntegration({
         const parsedUrl = new URL(activeTab.url);
         const adapter = findPlatformForUrl(parsedUrl, INITIAL_PLATFORMS);
         const currentEnrichment = enrichmentRef.current;
-        const { formatted, effectiveParsed, effectiveBuild } = formatAutofillVariantForPlatform(
+        const { formatted, effectiveParsed, effectiveBuild, autofillMode } = formatAutofillVariantForPlatform(
           parsed,
           adapter,
           genomeBuild,
@@ -260,10 +261,10 @@ export function useActiveTabIntegration({
             chrome.tabs.sendMessage(
               activeTab.id,
               { type: 'AUTOFILL_VARIANT', value: payload.value, genomeBuild: effectiveBuild, coordinates },
-              () => {
+              (response) => {
                 const lastError = chrome.runtime.lastError;
                 const destHost = isMobiDetailsHost(parsedUrl.hostname) ? parsedUrl.hostname : 'mobidetails.chu-montpellier.fr';
-                if (lastError) {
+                if (lastError || (response && !response.success)) {
                   chrome.tabs.update(activeTab.id!, { url: `https://${destHost}/vars/${encodeURIComponent(payload.value)}` }, () => {
                     triggerAlert(`MobiDetails requires versioned RefSeq. Navigated to ${payload.value} gene page.`);
                   });
@@ -279,14 +280,23 @@ export function useActiveTabIntegration({
           return;
         }
 
-        chrome.tabs.sendMessage(activeTab.id, { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: effectiveBuild, coordinates }, (response) => {
+        const msgPayload =
+          autofillMode === 'gene'
+            ? { type: 'AUTOFILL_GENE', value: formatted, genomeBuild: effectiveBuild }
+            : { type: 'AUTOFILL_VARIANT', value: formatted, genomeBuild: effectiveBuild, coordinates };
+
+        chrome.tabs.sendMessage(activeTab.id, msgPayload, (response) => {
           const lastError = chrome.runtime.lastError;
           if (lastError) {
             triggerAlert('Could not communicate with tab search input. Please refresh the active tab and try again.');
           } else if (response && !response.success) {
             triggerAlert(response.error || 'Autofill failed.');
           } else {
-            triggerAlert('Variant autofilled in tab search box!');
+            triggerAlert(
+              autofillMode === 'gene'
+                ? 'Gene symbol autofilled in tab search box!'
+                : 'Variant autofilled in tab search box!',
+            );
           }
         });
       } catch (err) {
@@ -296,11 +306,13 @@ export function useActiveTabIntegration({
   }, [parsed, activeInput, genomeBuild, triggerAlert]);
 
   const handleAutofillGene = useCallback(() => {
-    const geneSymbol = resolveActualGeneSymbol(parsed, enrichmentRef.current);
+    const currentEnrichment = enrichmentRef.current;
+    const geneSymbol = resolveActualGeneSymbol(parsed, currentEnrichment);
     if (!geneSymbol) {
       triggerAlert('No gene symbol resolved.');
       return;
     }
+    const effectiveBuild = mergeResolvedGenomic(parsed, currentEnrichment).genomeBuild ?? genomeBuild;
     if (typeof chrome === 'undefined' || !chrome.tabs) {
       triggerAlert('Active tab actions only available in extension mode.');
       return;
@@ -332,7 +344,7 @@ export function useActiveTabIntegration({
         } catch { /* malformed tab URL — fall back to DOM autofill */ }
       }
 
-      chrome.tabs.sendMessage(activeTab.id, { type: 'AUTOFILL_GENE', value: geneSymbol, genomeBuild: parsed.genomeBuild ?? genomeBuild }, (response) => {
+      chrome.tabs.sendMessage(activeTab.id, { type: 'AUTOFILL_GENE', value: geneSymbol, genomeBuild: effectiveBuild }, (response) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
           triggerAlert('Could not communicate with tab search input. Please refresh the active tab and try again.');

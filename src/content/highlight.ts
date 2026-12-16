@@ -37,27 +37,68 @@ const STRUCTURAL_CONTAINERS = new Set([
   'OL',
 ]);
 
-function isCandidateVisible(el: HTMLElement, win: Window | null): boolean {
-  if (el.closest('[hidden], [aria-hidden="true"], template')) {
+function isCandidateVisible(
+  el: HTMLElement,
+  win: Window | null,
+  hasLayoutEngine: boolean,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+): boolean {
+  if (el.closest('[hidden], [aria-hidden="true"], template, details:not([open]), dialog:not([open])')) {
     return false;
   }
+  if (hasLayoutEngine && el.getClientRects().length === 0) {
+    return false;
+  }
+
+  const visited: HTMLElement[] = [];
   let cur: HTMLElement | null = el;
   while (cur) {
+    const cached = visibilityCache.get(cur);
+    if (cached !== undefined) {
+      if (!cached) {
+        for (const v of visited) visibilityCache.set(v, false);
+        return false;
+      }
+      for (const v of visited) visibilityCache.set(v, true);
+      return true;
+    }
+
     const tag = cur.tagName.toUpperCase();
     if (IGNORED_TEXT_PARENTS.has(tag)) {
+      visibilityCache.set(cur, false);
+      for (const v of visited) visibilityCache.set(v, false);
       return false;
     }
-    if (cur.style?.display === 'none' || cur.style?.visibility === 'hidden') {
+    const inlineVis = cur.style?.visibility;
+    if (
+      cur.style?.display === 'none' ||
+      inlineVis === 'hidden' ||
+      inlineVis === 'collapse' ||
+      cur.style?.opacity === '0'
+    ) {
+      visibilityCache.set(cur, false);
+      for (const v of visited) visibilityCache.set(v, false);
       return false;
     }
     if (win) {
       const cs = win.getComputedStyle(cur);
-      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {
+      if (
+        cs &&
+        (cs.display === 'none' ||
+          cs.visibility === 'hidden' ||
+          cs.visibility === 'collapse' ||
+          cs.opacity === '0' ||
+          (cs as unknown as { contentVisibility?: string }).contentVisibility === 'hidden')
+      ) {
+        visibilityCache.set(cur, false);
+        for (const v of visited) visibilityCache.set(v, false);
         return false;
       }
     }
+    visited.push(cur);
     cur = cur.parentElement;
   }
+  for (const v of visited) visibilityCache.set(v, true);
   return true;
 }
 
@@ -112,6 +153,8 @@ export function findMatchingVariantElement(
   const doc = root.nodeType === 9 ? (root as Document) : root.ownerDocument;
   if (!doc) return null;
   const win = doc.defaultView;
+  const hasLayoutEngine = (doc.body?.getClientRects?.().length ?? 0) > 0;
+  const visibilityCache = new WeakMap<HTMLElement, boolean>();
 
   // Pass 1: single-pass leaf text-node scan (NodeFilter.SHOW_TEXT === 4)
   const walker = doc.createTreeWalker(root, 4);
@@ -140,7 +183,7 @@ export function findMatchingVariantElement(
       const cell = parent.closest('td, th') as HTMLElement | null;
       if (cell && cell.childElementCount <= 8) {
         const cellExactIdx = exactPriority.get((cell.textContent ?? '').trim().toLowerCase());
-        if (cellExactIdx !== undefined && cellExactIdx <= exactIdx && isCandidateVisible(cell, win)) {
+        if (cellExactIdx !== undefined && cellExactIdx <= exactIdx && isCandidateVisible(cell, win, hasLayoutEngine, visibilityCache)) {
           if (cellExactIdx === 0) return cell;
           if (cellExactIdx < bestExactIdx) {
             bestExactIdx = cellExactIdx;
@@ -150,7 +193,7 @@ export function findMatchingVariantElement(
         }
       }
 
-      if (exactIdx < bestExactIdx && isCandidateVisible(parent, win)) {
+      if (exactIdx < bestExactIdx && isCandidateVisible(parent, win, hasLayoutEngine, visibilityCache)) {
         if (exactIdx === 0) return parent;
         bestExactIdx = exactIdx;
         bestExactEl = parent;
@@ -162,7 +205,7 @@ export function findMatchingVariantElement(
       for (let i = 0; i < lowerTerms.length && i < bestPartialIdx; i++) {
         if (lower.includes(lowerTerms[i])) {
           const cell = parent.closest('td, th') as HTMLElement | null;
-          if (cell && isCandidateVisible(cell, win)) {
+          if (cell && isCandidateVisible(cell, win, hasLayoutEngine, visibilityCache)) {
             bestPartialIdx = i;
             bestPartialCell = cell;
           }
@@ -208,7 +251,7 @@ export function findMatchingVariantElement(
 
       const exactIdx = exactPriority.get(text);
       if (exactIdx !== undefined) {
-        if (exactIdx < bestExactIdx && isCandidateVisible(container, win)) {
+        if (exactIdx < bestExactIdx && isCandidateVisible(container, win, hasLayoutEngine, visibilityCache)) {
           bestExactIdx = exactIdx;
           bestExactEl = container;
           if (exactIdx === 0) return container;
@@ -219,7 +262,7 @@ export function findMatchingVariantElement(
       const tag = container.tagName.toUpperCase();
       if (bestExactEl === null && (tag === 'TD' || tag === 'TH')) {
         for (let j = 0; j < lowerTerms.length && j < bestPartialIdx; j++) {
-          if (text.includes(lowerTerms[j]) && isCandidateVisible(container, win)) {
+          if (text.includes(lowerTerms[j]) && isCandidateVisible(container, win, hasLayoutEngine, visibilityCache)) {
             bestPartialIdx = j;
             bestPartialCell = container;
             break;

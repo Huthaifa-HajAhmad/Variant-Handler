@@ -27,7 +27,7 @@ import {
 } from '../lib/enrichment/cache';
 import { resolveUcscSequence, validateRefAllele, suggestBuildForRefMismatch } from '../lib/enrichment/ucscSequence';
 import { parseApiResponse, API_BASE, FIELDS } from '../lib/enrichment/responseParsers';
-import { abortableSleep, fetchAlternativeSuggestions } from '../lib/enrichment/networkServices';
+import { abortableSleep, fetchAlternativeSuggestions, parseRetryAfterSeconds } from '../lib/enrichment/networkServices';
 
 // Re-export public utilities & types for backward compatibility & testing
 export type { EnrichmentData, UseVariantEnrichmentResult, InFlightEntry } from '../lib/enrichment/types';
@@ -365,11 +365,10 @@ function createPerformFetch(signal: AbortSignal): (targetUrl: string) => Promise
       headers: { Accept: 'application/json' },
     });
     if (res.status === 429) {
-      const retryAfterHeader = res.headers.get('Retry-After');
-      const retryAfter = retryAfterHeader ? parseInt(retryAfterHeader, 10) : 5;
+      const retryAfter = parseRetryAfterSeconds(res.headers.get('Retry-After'), 5);
       const errObj = new Error('Too many requests') as any;
       errObj.is429 = true;
-      errObj.retryAfter = isNaN(retryAfter) ? 5 : retryAfter;
+      errObj.retryAfter = retryAfter;
       throw errObj;
     }
     if (!res.ok) {
@@ -412,8 +411,38 @@ export function useVariantEnrichment(
 
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef      = useRef<AbortController | null>(null);
+  const ownedControllersRef = useRef<Map<string, AbortController>>(new Map());
   const currentQueryKeyRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
+
+  const abortOwnedRequests = useCallback(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    for (const [key, controller] of ownedControllersRef.current.entries()) {
+      controller.abort();
+      const active = inFlightRequests.get(key);
+      if (active?.abortController === controller) {
+        inFlightRequests.delete(key);
+      }
+    }
+    ownedControllersRef.current.clear();
+  }, []);
+
+  const resetEnrichmentState = useCallback(() => {
+    requestSeqRef.current++;
+    currentQueryKeyRef.current = null;
+    if (debounceTimer.current) {
+      clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
+    }
+    abortOwnedRequests();
+    setEnrichment(null);
+    setError(null);
+    setIsLoading(false);
+    setProgress(null);
+  }, [abortOwnedRequests]);
 
   const fetchEnrichment = useCallback(
     async (
@@ -468,11 +497,58 @@ export function useVariantEnrichment(
         const abortController = new AbortController();
         abortRef.current = abortController;
 
+        interface ResolvedCoordContext {
+          activeQueryKey: string;
+          genomicMatch: RegExpMatchArray | null;
+          initialVepData?: any[];
+          resolvedHgvsg?: string;
+        }
+
         const promise = (async (): Promise<EnrichmentData> => {
           const outerPerformFetch = createPerformFetch(abortController.signal);
+          const rawQueryKey = queryKey.replace(/@(GRCh38|GRCh37)$/, '');
+          const initialGenomicMatch = rawQueryKey.match(GENOMIC_KEY_REGEX);
+          const isRsIdInput = /^rs\d+$/i.test(rawQueryKey);
+          const targetSymbolOrTx = activeParsed.transcript || activeParsed.geneSymbol;
+
+          const providerStatus: Record<EnrichmentProvider, 'pending' | 'ok' | 'skipped' | 'error'> = {
+            myvariant: 'pending',
+            vep: 'pending',
+            clinvar: 'pending',
+            gnomadV4: selectedBuild === 'GRCh38' ? 'pending' : 'skipped',
+            alfa: 'pending',
+          };
+
+          // Commutative progressive accumulator (protected by authority flags) preserved across 429 retries
+          const enrichmentData: EnrichmentData = {
+            source: 'none',
+            fetchedAt: Date.now(),
+            ...(activeParsed.rsId ? { rsId: activeParsed.rsId } : {}),
+            ...(activeParsed.codingChange ? { codingChange: activeParsed.codingChange } : {}),
+            ...(activeParsed.geneSymbol ? { geneSymbol: activeParsed.geneSymbol } : {}),
+            ...(initialGenomicMatch ? { hgvsg: rawQueryKey } : {}),
+            providerStatus,
+          };
+
+          let hasAuthoritativeClinVar = false;
+          let hasVepConsequences = false;
+          let versionWarning: string | undefined;
+          let refMismatch: string | undefined;
+          let refMismatchProbe: ParsedVariant | undefined;
+          let refValidated = false;
+          let resolvedCoordCtx: ResolvedCoordContext | null = null;
           let attempts = 0;
 
           while (attempts < 3) {
+            if (attempts > 0) {
+              enrichmentData.fetchedAt = Date.now();
+              for (const provider of Object.keys(providerStatus) as EnrichmentProvider[]) {
+                if (providerStatus[provider] !== 'ok' && providerStatus[provider] !== 'skipped') {
+                  providerStatus[provider] = 'pending';
+                }
+              }
+            }
+
             if (Date.now() < rateLimitResetTime) {
               const waitMs = rateLimitResetTime - Date.now();
               if (requestSeqRef.current === reqSeq && currentQueryKeyRef.current === queryKey) {
@@ -492,36 +568,6 @@ export function useVariantEnrichment(
               abortController.signal.aborted || attemptController.signal.aborted;
 
             try {
-              const rawQueryKey = queryKey.replace(/@(GRCh38|GRCh37)$/, '');
-              const initialGenomicMatch = rawQueryKey.match(GENOMIC_KEY_REGEX);
-              const isRsIdInput = /^rs\d+$/i.test(rawQueryKey);
-              const targetSymbolOrTx = activeParsed.transcript || activeParsed.geneSymbol;
-
-              const providerStatus: Record<EnrichmentProvider, 'pending' | 'ok' | 'skipped' | 'error'> = {
-                myvariant: 'pending',
-                vep: 'pending',
-                clinvar: 'pending',
-                gnomadV4: selectedBuild === 'GRCh38' ? 'pending' : 'skipped',
-                alfa: 'pending',
-              };
-
-              // Commutative progressive accumulator (protected by authority flags)
-              const enrichmentData: EnrichmentData = {
-                source: 'none',
-                fetchedAt: Date.now(),
-                ...(activeParsed.rsId ? { rsId: activeParsed.rsId } : {}),
-                ...(activeParsed.codingChange ? { codingChange: activeParsed.codingChange } : {}),
-                ...(activeParsed.geneSymbol ? { geneSymbol: activeParsed.geneSymbol } : {}),
-                ...(initialGenomicMatch ? { hgvsg: rawQueryKey } : {}),
-                providerStatus,
-              };
-
-              let hasAuthoritativeClinVar = false;
-              let hasVepConsequences = false;
-              let versionWarning: string | undefined;
-              let refMismatch: string | undefined;
-              let refMismatchProbe: ParsedVariant | undefined;
-
               const mergeSource = (provider: EnrichmentSourceProvider) => {
                 addEnrichmentSource(enrichmentData, provider);
               };
@@ -543,7 +589,14 @@ export function useVariantEnrichment(
               // Idempotent ALFA trigger: launches as soon as rsId + concrete altAllele are known
               let alfaPromise: Promise<void> | null = null;
               const maybeStartAlfa = () => {
-                if (alfaPromise || isAttemptAborted()) return;
+                if (
+                  alfaPromise ||
+                  providerStatus.alfa === 'ok' ||
+                  providerStatus.alfa === 'skipped' ||
+                  isAttemptAborted()
+                ) {
+                  return;
+                }
                 const rsId = enrichmentData.rsId || activeParsed.rsId;
                 const altRaw = enrichmentData.hgvsg
                   ? enrichmentData.hgvsg.split('>')[1] || activeParsed.alt
@@ -584,14 +637,6 @@ export function useVariantEnrichment(
                 alfaPromise = started;
               };
 
-              // ── Coordinate Resolution Context ──────────────────────────────────────
-              interface ResolvedCoordContext {
-                activeQueryKey: string;
-                genomicMatch: RegExpMatchArray | null;
-                initialVepData?: any[];
-                resolvedHgvsg?: string;
-              }
-
               const needsStructuralUcsc = Boolean(
                 initialGenomicMatch &&
                   initialGenomicMatch[6] &&
@@ -607,19 +652,24 @@ export function useVariantEnrichment(
 
               // Kick off Step 0 VEP HGVS or UCSC structural sequence resolution at t=0
               const coordReadyPromise: Promise<ResolvedCoordContext> = (async () => {
+                if (resolvedCoordCtx) {
+                  return resolvedCoordCtx;
+                }
                 if (needsStructuralUcsc) {
                   const ucscRes = await resolveUcscSequence(activeParsed, selectedBuild, performFetch);
                   if (ucscRes) {
                     enrichmentData.hgvsg = ucscRes.resolvedHgvsg;
                     mergeSource('myvariant');
                     publishProgress();
-                    return {
+                    resolvedCoordCtx = {
                       activeQueryKey: ucscRes.resolvedHgvsg,
                       genomicMatch: ucscRes.resolvedHgvsg.match(GENOMIC_KEY_REGEX),
                       resolvedHgvsg: ucscRes.resolvedHgvsg,
                     };
+                    return resolvedCoordCtx;
                   }
-                  return { activeQueryKey: rawQueryKey, genomicMatch: initialGenomicMatch };
+                  resolvedCoordCtx = { activeQueryKey: rawQueryKey, genomicMatch: initialGenomicMatch };
+                  return resolvedCoordCtx;
                 }
 
                 if (needsStep0Vep && targetSymbolOrTx) {
@@ -717,21 +767,23 @@ export function useVariantEnrichment(
                     publishProgress();
 
                     const nextKey = genomicActiveKey || rawQueryKey;
-                    return {
+                    resolvedCoordCtx = {
                       activeQueryKey: nextKey,
                       genomicMatch: nextKey.match(GENOMIC_KEY_REGEX),
                       initialVepData: vepData,
                     };
+                    return resolvedCoordCtx;
                   }
                 }
 
-                return { activeQueryKey: rawQueryKey, genomicMatch: initialGenomicMatch };
+                resolvedCoordCtx = { activeQueryKey: rawQueryKey, genomicMatch: initialGenomicMatch };
+                return resolvedCoordCtx;
               })();
               coordReadyPromise.catch(() => {});
 
               // ── Task 1: Reference Allele Validation (only user-supplied genomic alleles, non-blocking) ──
               const refValidateTask = (async () => {
-                if (!initialGenomicMatch) return;
+                if (refValidated || !initialGenomicMatch) return;
                 const ref = initialGenomicMatch[4];
                 const alt = initialGenomicMatch[5];
                 if (!hasRealAllele(ref) || !hasRealAllele(alt)) return;
@@ -745,6 +797,7 @@ export function useVariantEnrichment(
                 };
                 const validationRes = await validateRefAllele(probeParsed, selectedBuild, performFetch);
                 if (isAttemptAborted()) return;
+                refValidated = true;
                 if (validationRes) {
                   refMismatch = validationRes;
                   refMismatchProbe = probeParsed;
@@ -755,6 +808,7 @@ export function useVariantEnrichment(
 
               // ── Task 2: MyVariant.info (native ?assembly=hg38|hg19, direct /v1/query for rsID) ──
               const myVariantTask = (async () => {
+                if (providerStatus.myvariant === 'ok' || providerStatus.myvariant === 'skipped') return;
                 let mvData: any;
                 let mvQueryKey = rawQueryKey;
                 let mvHadError = false;
@@ -883,6 +937,7 @@ export function useVariantEnrichment(
 
               // ── Task 3: Ensembl VEP Region Consequences (skipped if Step 0 already returned them) ──
               const vepRegionTask = (async () => {
+                if (providerStatus.vep === 'ok' || providerStatus.vep === 'skipped') return;
                 // Step 0 already ran /vep/homo_sapiens/hgvs/ and applied consequences; no duplicate region call
                 if (needsStep0Vep) {
                   await coordReadyPromise;
@@ -947,7 +1002,13 @@ export function useVariantEnrichment(
 
               // ── Task 4: UCSC gnomAD v4.1 (GRCh38 only; fires at t=0 for genomic SNVs) ──
               const gnomadTask = (async () => {
-                if (selectedBuild !== 'GRCh38') return;
+                if (
+                  selectedBuild !== 'GRCh38' ||
+                  providerStatus.gnomadV4 === 'ok' ||
+                  providerStatus.gnomadV4 === 'skipped'
+                ) {
+                  return;
+                }
 
                 let hgvsForGnomad = '';
                 if (initialGenomicMatch && hasRealAllele(initialGenomicMatch[4]) && hasRealAllele(initialGenomicMatch[5])) {
@@ -1019,23 +1080,26 @@ export function useVariantEnrichment(
                   : activeParsed.rsId || '';
 
               let initialClinvarHadError = false;
-              const initialClinvarPromise: Promise<ClinVarDirectResult> | null = initialClinvarQuery
-                ? resolveClinVarDirect(initialClinvarQuery, selectedBuild, {
-                    performFetch,
-                    build: selectedBuild,
-                    throwOnError: true,
-                  }).catch((e: any): ClinVarDirectResult => {
-                    if (isAbortError(e) || e?.is429) throw e;
-                    initialClinvarHadError = true;
-                    console.warn('[VariantHandler] ClinVar direct resolution skipped:', e);
-                    return {};
-                  })
-                : null;
+              const skipClinvar = providerStatus.clinvar === 'ok' || providerStatus.clinvar === 'skipped';
+              const initialClinvarPromise: Promise<ClinVarDirectResult> | null =
+                !skipClinvar && initialClinvarQuery
+                  ? resolveClinVarDirect(initialClinvarQuery, selectedBuild, {
+                      performFetch,
+                      build: selectedBuild,
+                      throwOnError: true,
+                    }).catch((e: any): ClinVarDirectResult => {
+                      if (isAbortError(e) || e?.is429) throw e;
+                      initialClinvarHadError = true;
+                      console.warn('[VariantHandler] ClinVar direct resolution skipped:', e);
+                      return {};
+                    })
+                  : null;
               if (initialClinvarPromise) {
                 initialClinvarPromise.catch(() => {});
               }
 
               const clinvarTask = (async () => {
+                if (skipClinvar) return;
                 let clinvarHadError = false;
                 let didQueryClinvar = Boolean(initialClinvarPromise);
                 try {
@@ -1082,6 +1146,7 @@ export function useVariantEnrichment(
                           clinvarHadError = false;
                           clinvarDirect = fallbackRes;
                         } else if (fallbackRes.rsId) {
+                          clinvarHadError = false;
                           clinvarDirect = fallbackRes;
                         }
                       } catch (secErr: any) {
@@ -1165,7 +1230,7 @@ export function useVariantEnrichment(
 
               if (alfaPromise) {
                 await alfaPromise;
-              } else {
+              } else if (providerStatus.alfa === 'pending') {
                 providerStatus.alfa = 'skipped';
               }
 
@@ -1184,12 +1249,14 @@ export function useVariantEnrichment(
                 providerStatus: { ...providerStatus },
               };
 
+              let secondaryCacheKey: string | undefined;
               if (!hasProviderError) {
                 memoryCache.set(queryKey, finalSnapshot);
                 if (finalCtx.activeQueryKey !== rawQueryKey) {
-                  const secondaryCacheKey = `${finalCtx.activeQueryKey}@${selectedBuild}`;
-                  if (secondaryCacheKey !== queryKey) {
-                    memoryCache.set(secondaryCacheKey, finalSnapshot);
+                  const candidateSecondary = `${finalCtx.activeQueryKey}@${selectedBuild}`;
+                  if (candidateSecondary !== queryKey) {
+                    secondaryCacheKey = candidateSecondary;
+                    memoryCache.set(candidateSecondary, finalSnapshot);
                   }
                 }
                 savePersistentCache(memoryCache);
@@ -1202,16 +1269,29 @@ export function useVariantEnrichment(
                 void suggestBuildForRefMismatch(probe, selectedBuild, outerPerformFetch)
                   .then((hint) => {
                     if (!hint || finalSnapshot.refMismatch !== baseMismatch) return;
-                    finalSnapshot.refMismatch = `${baseMismatch} ${hint}`;
+                    const updatedSnapshot: EnrichmentData = {
+                      ...finalSnapshot,
+                      ...(finalSnapshot.sources ? { sources: [...finalSnapshot.sources] } : {}),
+                      providerStatus: { ...finalSnapshot.providerStatus },
+                      refMismatch: `${baseMismatch} ${hint}`,
+                    };
+                    let cacheUpdated = false;
+                    if (memoryCache.get(queryKey) === finalSnapshot) {
+                      memoryCache.set(queryKey, updatedSnapshot);
+                      cacheUpdated = true;
+                    }
+                    if (secondaryCacheKey && memoryCache.get(secondaryCacheKey) === finalSnapshot) {
+                      memoryCache.set(secondaryCacheKey, updatedSnapshot);
+                      cacheUpdated = true;
+                    }
+                    if (cacheUpdated) {
+                      savePersistentCache(memoryCache);
+                    }
                     if (
                       currentQueryKeyRef.current === queryKey &&
                       requestSeqRef.current === reqSeq
                     ) {
-                      setEnrichment((prev) =>
-                        prev === finalSnapshot || prev?.fetchedAt === finalSnapshot.fetchedAt
-                          ? { ...finalSnapshot, providerStatus: { ...finalSnapshot.providerStatus } }
-                          : prev,
-                      );
+                      setEnrichment((prev) => (prev === finalSnapshot ? updatedSnapshot : prev));
                     }
                   })
                   .catch(() => {});
@@ -1241,6 +1321,7 @@ export function useVariantEnrichment(
         entry = { promise, abortController };
         inFlightRequests.set(queryKey, entry);
       }
+      ownedControllersRef.current.set(queryKey, entry.abortController);
 
       const activeEntry = entry;
       try {
@@ -1260,6 +1341,9 @@ export function useVariantEnrichment(
         return undefined;
       } finally {
         const isCurrentEntry = inFlightRequests.get(queryKey) === activeEntry;
+        if (ownedControllersRef.current.get(queryKey) === activeEntry.abortController) {
+          ownedControllersRef.current.delete(queryKey);
+        }
         if (abortRef.current === activeEntry.abortController) {
           abortRef.current = null;
         }
@@ -1281,26 +1365,13 @@ export function useVariantEnrichment(
 
   useEffect(() => {
     if (!enabled || !parsed.isValid) {
-      requestSeqRef.current++;
-      currentQueryKeyRef.current = null;
-      setEnrichment(null);
-      setIsLoading(false);
-      setProgress(null);
-      setError(null);
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
-      if (abortRef.current) abortRef.current.abort();
-      for (const { abortController } of inFlightRequests.values()) {
-        abortController.abort();
-      }
-      inFlightRequests.clear();
+      resetEnrichmentState();
       return;
     }
 
     const queryKey = deriveQueryKey(parsed, build);
     if (!queryKey) {
-      requestSeqRef.current++;
-      setEnrichment(null);
-      currentQueryKeyRef.current = null;
+      resetEnrichmentState();
       return;
     }
 
@@ -1312,10 +1383,14 @@ export function useVariantEnrichment(
 
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
 
-    for (const [k, req] of inFlightRequests.entries()) {
+    for (const [k, controller] of ownedControllersRef.current.entries()) {
       if (k !== queryKey) {
-        req.abortController.abort();
-        inFlightRequests.delete(k);
+        controller.abort();
+        const active = inFlightRequests.get(k);
+        if (active?.abortController === controller) {
+          inFlightRequests.delete(k);
+        }
+        ownedControllersRef.current.delete(k);
       }
     }
 
@@ -1357,37 +1432,33 @@ export function useVariantEnrichment(
     build,
     enabled,
     fetchEnrichment,
+    resetEnrichmentState,
   ]);
 
   useEffect(() => {
     return () => {
       requestSeqRef.current++;
       currentQueryKeyRef.current = null;
-      if (abortRef.current) abortRef.current.abort();
-      for (const { abortController } of inFlightRequests.values()) {
-        abortController.abort();
+      if (debounceTimer.current) {
+        clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
       }
-      inFlightRequests.clear();
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
+      abortOwnedRequests();
     };
-  }, []);
+  }, [abortOwnedRequests]);
 
   const lookupInstantly = useCallback(
     async (targetParsed: ParsedVariant, targetBuild: GenomeBuild): Promise<EnrichmentData | undefined> => {
-      for (const { abortController } of inFlightRequests.values()) {
-        abortController.abort();
-      }
-      inFlightRequests.clear();
+      abortOwnedRequests();
 
       if (debounceTimer.current) {
         clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
       }
 
       const queryKey = deriveQueryKey(targetParsed, targetBuild);
       if (!queryKey) {
-        requestSeqRef.current++;
-        setEnrichment(null);
-        currentQueryKeyRef.current = null;
+        resetEnrichmentState();
         return undefined;
       }
 
@@ -1411,7 +1482,7 @@ export function useVariantEnrichment(
 
       return await fetchEnrichment(queryKey, targetBuild, false, targetParsed);
     },
-    [fetchEnrichment],
+    [abortOwnedRequests, fetchEnrichment, resetEnrichmentState],
   );
 
   const refetch = useCallback(() => {

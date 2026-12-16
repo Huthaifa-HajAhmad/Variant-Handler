@@ -51,20 +51,46 @@ function serialise<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * Normalizes URL keys across `www.` / trailing-slash / query-parameter ordering
+ * variations and strips `vh_clear_filters` so server redirects never defeat
+ * one-shot extension-initiated navigation checks. Nonce keys (`nonce:...`)
+ * pass through unchanged.
+ */
+export function normalisePendingNavKey(rawKey: string): string {
+  if (rawKey.startsWith('nonce:')) return rawKey;
+  try {
+    const u = new URL(rawKey);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname || '/';
+    u.searchParams.delete('vh_clear_filters');
+    const sorted = new URLSearchParams(
+      Array.from(u.searchParams.entries()).sort(([a, av], [b, bv]) =>
+        a === b ? av.localeCompare(bv) : a.localeCompare(b),
+      ),
+    ).toString();
+    return `${u.protocol}//${host}${u.port ? `:${u.port}` : ''}${path}${sorted ? `?${sorted}` : ''}`;
+  } catch {
+    return rawKey;
+  }
+}
+
 export function registerPendingNav(area: KeyValueArea, url: string, now = Date.now()): Promise<void> {
+  const key = normalisePendingNavKey(url);
   return serialise(async () => {
     const registry = await read(area, now);
-    registry[url] = now;
+    registry[key] = now;
     await area.set({ [STORAGE_KEY]: registry });
   });
 }
 
 /** Returns true (and removes the entry) only if `url` was registered and has not expired. */
 export function consumePendingNav(area: KeyValueArea, url: string, now = Date.now()): Promise<boolean> {
+  const key = normalisePendingNavKey(url);
   return serialise(async () => {
     const registry = await read(area, now);
-    const authorised = typeof registry[url] === 'number';
-    if (authorised) delete registry[url];
+    const authorised = typeof registry[key] === 'number';
+    if (authorised) delete registry[key];
     await area.set({ [STORAGE_KEY]: registry });
     return authorised;
   });

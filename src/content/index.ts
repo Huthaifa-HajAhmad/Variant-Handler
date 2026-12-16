@@ -81,23 +81,47 @@ interface PendingClinVarAutofill {
   genomeBuild?: string;
 }
 
+function clearFiltersAndTriggerAutofill(
+  clearBtn: HTMLElement,
+  pendingPayload: PendingClinVarAutofill | null,
+): void {
+  if (pendingPayload?.value) {
+    try {
+      sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
+        type: pendingPayload.type,
+        value: pendingPayload.value,
+        genomeBuild: pendingPayload.genomeBuild,
+        timestamp: Date.now(),
+      }));
+    } catch { /* sessionStorage unavailable */ }
+  }
+  clearBtn.click();
+  // Fallback for XHR/soft filter clears that do not reload the page: consume the
+  // pending payload in-place so it cannot linger as stale sessionStorage state.
+  setTimeout(() => {
+    try {
+      if (sessionStorage.getItem('vh_pending_autofill')) {
+        handlePendingClinVarAutofill();
+      }
+    } catch { /* sessionStorage unavailable */ }
+  }, 800);
+}
+
 function handleClinVarClearFiltersUrl(pendingPayload: PendingClinVarAutofill | null) {
   if (!isClearFiltersPending) return;
+
+  if (
+    window.location.pathname.toLowerCase().startsWith('/clinvar/search') &&
+    document.querySelector('#activated-filters, .activated-filters, .filters-activated, .active-filters') === null
+  ) {
+    isClearFiltersPending = false;
+    return;
+  }
 
   const tryClear = (): boolean => {
     const clearBtn = findClinVarClearAllFiltersButton();
     if (clearBtn) {
-      if (pendingPayload?.value) {
-        try {
-          sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
-            type: pendingPayload.type,
-            value: pendingPayload.value,
-            genomeBuild: pendingPayload.genomeBuild,
-            timestamp: Date.now(),
-          }));
-        } catch { /* sessionStorage unavailable */ }
-      }
-      clearBtn.click();
+      clearFiltersAndTriggerAutofill(clearBtn, pendingPayload);
       isClearFiltersPending = false;
       return true;
     }
@@ -109,6 +133,7 @@ function handleClinVarClearFiltersUrl(pendingPayload: PendingClinVarAutofill | n
     const interval = setInterval(() => {
       attempts++;
       if (tryClear() || attempts >= 10) {
+        isClearFiltersPending = false;
         clearInterval(interval);
       }
     }, 300);
@@ -460,13 +485,11 @@ if (isContextValid()) {
           if (hasTerm) {
             const clearBtn = findClinVarClearAllFiltersButton();
             if (clearBtn) {
-              sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
+              clearFiltersAndTriggerAutofill(clearBtn, {
                 type: 'variant',
                 value: formatted,
                 genomeBuild: message.genomeBuild,
-                timestamp: Date.now()
-              }));
-              clearBtn.click();
+              });
               sendResponse({ success: true });
               return false;
             }
@@ -531,13 +554,11 @@ if (isContextValid()) {
           if (hasTerm) {
             const clearBtn = findClinVarClearAllFiltersButton();
             if (clearBtn) {
-              sessionStorage.setItem('vh_pending_autofill', JSON.stringify({
+              clearFiltersAndTriggerAutofill(clearBtn, {
                 type: 'gene',
                 value: geneSymbol,
                 genomeBuild: message.genomeBuild,
-                timestamp: Date.now()
-              }));
-              clearBtn.click();
+              });
               sendResponse({ success: true });
               return false;
             }
@@ -627,6 +648,10 @@ if (isContextValid()) {
       ? { type: 'variant', value: variantParam || termParam, genomeBuild: assemblyParam }
       : null;
 
+    const clearFilterToken = params.get('vh_clear_filters') || '';
+    const token =
+      clearFilterToken && clearFilterToken !== 'true' ? `nonce:${clearFilterToken}` : undefined;
+
     let authorised = false;
     try {
       // Ask the background (trusted context) whether the extension itself
@@ -636,6 +661,7 @@ if (isContextValid()) {
       const response = await chrome.runtime.sendMessage({
         type: 'CONSUME_PENDING_NAV',
         url: current.href,
+        ...(token ? { token } : {}),
       }) as { authorised?: boolean } | undefined;
       authorised = !!response?.authorised;
     } catch { /* background unavailable — treat as unauthorised */ }
