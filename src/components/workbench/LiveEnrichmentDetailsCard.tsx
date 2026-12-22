@@ -1,4 +1,3 @@
-import React from 'react';
 import { Check, Copy } from 'lucide-react';
 import { EnrichmentData } from '../../hooks/useVariantEnrichment';
 import { getReviewStars } from '../../lib/enrichment/responseParsers';

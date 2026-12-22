@@ -11,7 +11,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black)](https://react.dev/)
 [![Manifest V3](https://img.shields.io/badge/Chrome_Extension-MV3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/mv3/intro/)
-[![Tests](https://img.shields.io/badge/Tests-478%20passing-10b981)](./src/__tests__/parser.test.ts)
+[![Tests](https://img.shields.io/badge/Tests-515%20passing-10b981)](./src/__tests__/parser.test.ts)
 
 </div>
 
@@ -60,7 +60,7 @@ Accepts any variant notation and extracts structured fields (chromosome, positio
 | Hybrid VCF/HGVSg combinators | `Chr2(GRCh38):g.10675808-C-T` |
 | Simple coordinate+change | `chr12:25245350C>T` |
 | Coordinate-only | `chr17:43044295` |
-| HGVSc transcript:coding (resolved via VEP) | `NM_022482.5:c.865G>T`, `NM_000492.4:c.1521_1523delCTT` |
+| HGVSc transcript:coding (coordinates resolved by live lookup) | `NM_022482.5:c.865G>T`, `NM_000492.4:c.1521_1523delCTT` |
 | ENST coding | `ENST00000288602:c.1799T>A` |
 | Hybrid (coding + protein) | `NM_000277.3:c.1222C>T(p.Arg408Trp)` |
 | HGVSp protein | `p.Arg408Trp`, `p.Phe508del`, `p.Gln1756fs`, `p.Arg54*`, `p.(Phe508del)` |
@@ -108,8 +108,8 @@ Buttons are disabled with a descriptive tooltip when the active variant is missi
 
 ### 📋 Batch Worklist Queue
 - Persistent queue stored in `localStorage`; survives browser restart
-- Free-text clinical annotation notes with auto-save
-- Keyboard shortcuts for panel navigation (see [Keyboard Shortcuts](#keyboard-shortcuts))
+- Paste many variants at once; each is parsed and validated on entry
+- Live lookup results are saved with each queued variant, so exports include them
 - Click any queued variant to load it instantly into the workbench
 
 ### 📜 Search History
@@ -127,21 +127,21 @@ Three export formats, all generated client-side:
 | **XLS** | Styled HTML-based Excel workbook with color-coded significance badges | Clinical reporting |
 | **Presentation** | Dark-theme HTML slide deck, one slide per variant, print-to-PDF ready | Case discussion, MDT meetings |
 
-### 💉 Content Script Autofill
-When you navigate to a supported database while the panel is open, a **"Autofill Variant"** button appears next to the site's search input. Clicking it:
-1. Reads the active variant from extension storage
-2. Reformats it for the specific site's expected notation
-3. Injects it into the search field and fires `input`/`change` events to trigger SPA state updates
+### 💉 Active Tab Autofill
+The Workbench's **Active Tab Automation** card works on the browser tab you have open:
+1. **Autofill Variant / Autofill Gene** — the side panel formats the active variant for that site and sends it to the page; the content script fills the site's search box and fires `input`/`change` events so single-page apps notice the new value.
+2. **Find in page** — highlights the variant (protein change, with fallbacks) inside the page's results tables.
+3. **ClinVar filter reset** — when the Launchpad opens ClinVar, stale search filters are cleared before the search runs. The page only does this for navigations the extension itself started.
 
-Supported sites: gnomAD, UCSC, SpliceAI, AlphaMissense, NCBI (ClinVar/dbSNP), Mutalyzer, VariantValidator, Franklin (Genoox), OncoKB, VarSome Clinical, VarChat, GeneBe, InterVar, Open Targets, MobiDetails, All of Us, ProtVar, and dbNSFP.
+Supported sites: gnomAD, UCSC, SpliceAI, AlphaMissense, NCBI (ClinVar/dbSNP), Mutalyzer, VariantValidator, Franklin (Genoox), OncoKB, VarSome Clinical, VarChat, GeneBe, InterVar (fills the ACMG form fields), Open Targets, MobiDetails, All of Us, ProtVar, and dbNSFP.
 
 ---
 
 ## Getting Started
 
 ### Prerequisites
-- Node.js 18+
-- Google Chrome (or Chromium-based browser with extension support)
+- Node.js 20.12+ (CI tests Node 20 and 22)
+- Google Chrome (or another Chromium browser with the Side Panel API)
 
 ### Development Setup
 
@@ -164,54 +164,65 @@ npm run build
 # → Click "Load unpacked" → select the dist/ folder
 ```
 
+### npm Scripts
+
+| Script | What it does |
+|--------|--------------|
+| `npm run dev` | Vite dev server for the side panel UI (no Chrome APIs) |
+| `npm run build` | Builds the side panel, content script and background worker into `dist/` |
+| `npm run lint` | Type-checks the whole project (`tsc --noEmit`, strict mode) |
+| `npm test` | Runs the Vitest unit tests once (`npm run test:watch` to re-run on save) |
+| `npm run test:e2e` | Runs the Playwright end-to-end tests against the built extension |
+| `npm run bench` | Parser and URL-builder micro-benchmarks |
+| `npm run clean` | Deletes `dist/` (works on Windows, macOS and Linux) |
+| `npm run package` | Builds, then zips `dist/` into `release/variant-handler-v<version>.zip` |
+
+### Releasing
+
+1. Bump the version in `package.json`, `public/manifest.json` and `src/lib/version.ts` (a unit test checks they match), and add a `CHANGELOG.md` entry.
+2. Run `npm run package`.
+3. Attach the zip to a GitHub Release. Zips are build output: `.gitignore` keeps them out of git, and every published version is on the [Releases page](https://github.com/Huthaifa-HajAhmad/Variant-Handler/releases).
+
 ---
 
 ## Project Structure
 
 ```
 variant-handler/
-├── public/
-│   └── manifest.json          # Chrome MV3 manifest
+├── public/manifest.json         # Chrome MV3 manifest (permissions, CSP, content scripts)
 ├── src/
-│   ├── background/
-│   │   └── index.ts           # Service worker: opens side panel on toolbar click
-│   ├── content/
-│   │   └── index.ts           # Content script: autofill button injection
+│   ├── background/              # Service worker: side panel behaviour, allow-listed fetch
+│   │                            #   proxy, pending-navigation checks, payload trimming
+│   ├── content/                 # Content script: autofill, find-in-page highlight,
+│   │                            #   ClinVar and InterVar form helpers
 │   ├── sidepanel/
-│   │   └── index.tsx          # Root side panel component (state orchestrator)
-│   ├── components/
-│   │   ├── VariantWorkbench.tsx    # Input form + parsed field display
-│   │   ├── PlatformLaunchpad.tsx  # 16-platform button grid
-│   │   ├── BatchQueuePanel.tsx    # Queue + history tabs + export buttons
-│   │   ├── HighlightedCoordinate.tsx  # Syntax-coloured variant display
-│   │   ├── Header.tsx             # Toolbar with theme toggle
-│   │   ├── SettingsModal.tsx      # Theme picker + keyboard shortcuts
-│   │   └── Footer.tsx
-│   ├── hooks/
-│   │   ├── useBatchQueue.ts    # Queue state + localStorage sync + validation
-│   │   ├── useHistory.ts       # Debounced history recording
-│   │   ├── useKeyboardShortcuts.ts  # Alt+key global shortcuts (ref pattern)
-│   │   └── useTheme.ts         # Theme selection + light/dark toggle
+│   │   ├── index.tsx            # Root view: wires hooks to the four tabs
+│   │   ├── LaunchpadTab.tsx     # Launchpad tab (lazy-loads PlatformLaunchpad)
+│   │   ├── SecondaryTabs.tsx    # Worklist and Export tabs (code-split)
+│   │   └── hooks/               # Alerts, preferences, platform links, storage sync,
+│   │                            #   active-tab messaging, copy feedback
+│   ├── components/              # Workbench, Launchpad, Worklist, Export, Settings,
+│   │   └── workbench/           #   header, nav bar; Workbench cards
+│   ├── hooks/                   # Worklist, history, theme, shortcuts, live enrichment
 │   ├── lib/
-│   │   ├── parser.ts           # Core genomic parser + platform URL builder
-│   │   ├── portals.ts          # Optional CLINICAL_PRESETS platform adapters
-│   │   ├── themes.ts           # Color theme definitions
-│   │   └── types.ts            # Shared domain types (BatchItem)
-│   ├── utils/
-│   │   ├── exporters.ts        # TSV / XLS / PPT export generators
-│   │   ├── sanitize.ts         # escapeHtml, isSafeUrl, downloadBlob
-│   │   └── variantUtils.ts     # inferGeneLabel (with transcript lookup)
-│   └── __tests__/
-│       ├── parser.test.ts      # parser, URL builder, edge cases
-│       └── enrichment.test.ts  # deriveQueryKey + parseApiResponse (RCV ranking)
-├── doc/
-│   ├── PRD.md                  # Product requirements document
-│   ├── features.md             # Integration reference
-│   └── ARCHITECTURE.md         # (this audit) system design notes
-├── .gitattributes              # Enforces LF line endings across all platforms
-├── tsconfig.json
-├── vite.config.ts
-└── vitest.config.ts
+│   │   ├── parser.ts            # parseVariant() entry point
+│   │   ├── parsers/             # Notation-specific parsers and HGVS formatters
+│   │   ├── platforms.ts         # INITIAL_PLATFORMS (19 portals) + missing-data checks
+│   │   ├── urlBuilders.ts       # Per-platform URL builders + autofill formatting
+│   │   ├── enrichment/          # Cache, provider settings, response parsers,
+│   │   │   └── pipeline/        #   and the live lookup pipeline (one file per step)
+│   │   ├── genebe.ts, variantValidator.ts, protvar.ts, dbnsfp.ts,
+│   │   │   allOfUs.ts, ucscGnomad.ts, clinvarDirect.ts   # Provider clients
+│   │   ├── geneSymbols.ts       # Transcript → gene symbol table
+│   │   ├── storageKeys.ts       # Every storage key + migration from old key names
+│   │   └── themes.ts, types.ts, version.ts
+│   ├── utils/                   # Exporters, sanitising, host matching, build bounds
+│   └── __tests__/               # Vitest unit and component tests
+├── e2e/                         # Playwright end-to-end tests + fixture pages
+├── scripts/                     # bench.ts, package.ts + zipWriter.ts (release zip)
+├── doc/                         # ARCHITECTURE, features, LIMITATIONS, PRD
+├── assets/                      # README banner (HTML source + PNG) and screenshot
+└── release/                     # Release notes (zips are git-ignored)
 ```
 
 ---
@@ -239,15 +250,15 @@ Stage 3: HGVSp regex (protein-only or transcript:protein)
 Stage 4: Gene-symbol backfill (GENE_TO_DEFAULT_TRANSCRIPT)
           ─── gene-prefixed inputs (PAH:c.1222C>T) get a default transcript
           ─── genomic coordinates for transcript-only inputs are resolved
-              at runtime by the enrichment layer (ClinVar direct + Ensembl VEP),
-              not by a static table (R1: canonical hotspot DB removed)
+              at runtime by the live lookup pipeline (VariantValidator,
+              GeneBe, dbNSFP, ClinVar), not by a static table
 ```
 
 The result is a `ParsedVariant` object with full diagnostics log.
 
 ### URL Building
 
-[`buildPlatformUrl()`](./src/lib/parser.ts) translates a `ParsedVariant` into a platform-specific URL using named template placeholders:
+[`buildPlatformUrl()`](./src/lib/urlBuilders.ts) translates a `ParsedVariant` into a platform-specific URL. Most platforms have a dedicated builder; the rest fill named placeholders in their `urlTemplate`:
 
 | Placeholder | Value |
 |-------------|-------|
@@ -255,28 +266,34 @@ The result is a `ParsedVariant` object with full diagnostics log.
 | `{{pos}}` | Start position |
 | `{{endPos}}` | End position (= start + max(ref,alt).length − 1 for indels) |
 | `{{ref}}` / `{{alt}}` | Alleles (percent-encoded) |
-| `{{variant}}` | Raw input (percent-encoded) |
+| `{{dashFormat}}` | `chrom-pos-ref-alt` |
+| `{{variant}}` / `{{raw}}` | Formatted / raw input (percent-encoded) |
 | `{{c}}` | Full HGVSc string |
 | `{{g}}` | Full HGVSg string |
+| `{{gene}}`, `{{db}}`, `{{hg}}`, `{{assembly}}`, `{{dataset}}` | Gene symbol and build-specific names (e.g. `hg38`, `GRCh38`, gnomAD dataset) |
 
-[`getMissingDataReason()`](./src/lib/parser.ts) validates format requirements per platform before building, returning a human-readable message if data is insufficient.
+[`getMissingDataReason()`](./src/lib/platforms.ts) validates format requirements per platform before building, returning a human-readable message if data is insufficient.
 
 ### Extension Messaging
 
 ```
 Side Panel (index.tsx)
-    │  chrome.storage.local.set({ variantstream_active_input: ... })
-    │  chrome.storage.local.set({ variantHandlerPanelOpen: true/false })
+    │  chrome.tabs.sendMessage({ type: 'AUTOFILL_VARIANT', value, genomeBuild })
+    │  (also AUTOFILL_GENE and FIND_VARIANT)
     │
     ▼
 Content Script (content/index.ts)
-    │  chrome.storage.local.get('variantstream_active_input')
-    │  chrome.storage.onChanged.addListener(...)
+    │  chrome.runtime.onMessage.addListener(...)
+    │  replies with success/failure; sends AUTOFILL_PROGRESS updates
     │
     ▼
 Host Page Input Field
     (native value setter + input/change events for SPA compatibility)
 ```
+
+### Stored Data
+
+All storage keys live in [`src/lib/storageKeys.ts`](./src/lib/storageKeys.ts) and start with `variant_handler_`. Preferences, the worklist and history use `localStorage`; the last active variant uses `chrome.storage.local`; the live lookup cache uses `chrome.storage.session`, which Chrome clears when the browser closes. Values saved by older versions under `variantstream_*` names are moved automatically on first start. See [`doc/ARCHITECTURE.md`](./doc/ARCHITECTURE.md#stored-data) for the full table.
 
 ---
 
@@ -288,7 +305,7 @@ System-wide shortcuts can also be customized directly in Chrome's extension shor
 | Shortcut | Scope | Action |
 |:---|:---|:---|
 | **`Alt + V`** | Global (any tab) | Open / Toggle the Variant Handler Side Panel |
-| **`Alt + F`** | Sidepanel | Focus Variant Search Input |
+| **`Alt + F`** / **`Alt + N`** | Sidepanel | Focus Variant Search Input |
 | **`Alt + 1`** | Sidepanel | Jump to **Workbench** tab |
 | **`Alt + 2`** | Sidepanel | Jump to **Launchpad** tab |
 | **`Alt + 3`** | Sidepanel | Jump to **Worklist** tab |
@@ -322,8 +339,9 @@ The extension requests the minimum required permissions:
 | Permission | Reason |
 |------------|--------|
 | `sidePanel` | Open the side panel via toolbar click |
-| `storage` | Persist queue, history, theme, and genome-build preference in `chrome.storage.local` |
-| Host permissions (22 domains) | Fetch annotations in background worker & inject autofill script into supported clinical portals |
+| `storage` | Restore the last active variant (`chrome.storage.local`) and cache live lookups for the browser session (`chrome.storage.session`) |
+| `clipboardRead` / `clipboardWrite` | Paste variants into the panel and copy formatted values |
+| Host permissions (22 domains) | Fetch annotations in the background worker and run the autofill script on the 19 supported portals |
 
 All coordinate parsing is performed locally. When Live Lookup is enabled in Settings, requests go directly from your browser session to GeneBe, VariantValidator, EMBL-EBI ProtVar, dbNSFP v5.4c (or your self-hosted dbNSFP instance), All of Us, UCSC Genome Browser, and NCBI ClinVar over HTTPS.
 
@@ -355,11 +373,19 @@ Theme preference is saved to `localStorage` and restored on next open.
 
 ### Coordinate Resolution (no static hotspot table)
 
-The canonical hotspot database was removed (R1) — the parser is strictly notation-based. Genomic coordinates for transcript-only or rsID inputs are resolved at runtime by the enrichment layer ([`src/hooks/useVariantEnrichment.ts`](./src/hooks/useVariantEnrichment.ts)), combining VariantValidator dual-assembly mapping, GeneBe `/v2/convert` + sequence-verified point liftover, dbNSFP v5.4c, All of Us, UCSC CADD v1.7, ProtVar, and ClinVar E-utilities (`src/lib/clinvarDirect.ts`).
+The canonical hotspot database was removed (R1) — the parser is strictly notation-based. Genomic coordinates for transcript-only or rsID inputs are resolved at runtime by the enrichment layer ([`src/lib/enrichment/pipeline/`](./src/lib/enrichment/pipeline/)), combining VariantValidator dual-assembly mapping, GeneBe `/v2/convert` + sequence-verified point liftover, dbNSFP v5.4c, All of Us, UCSC CADD v1.7, ProtVar, and ClinVar E-utilities (`src/lib/clinvarDirect.ts`).
 
 ### Adding a Gene Symbol
 
-Add the `accession → symbol` mapping to `TRANSCRIPT_TO_GENE` in [`src/utils/variantUtils.ts`](./src/utils/variantUtils.ts).
+Add the `accession → symbol` mapping to `TRANSCRIPT_TO_GENE` in [`src/lib/geneSymbols.ts`](./src/lib/geneSymbols.ts).
+
+### Adding a Stored Setting
+
+Add the key to `STORAGE_KEYS` in [`src/lib/storageKeys.ts`](./src/lib/storageKeys.ts) and read it from there; never write a key string inline. Settings the user can clear must also be removed by `clearAllSavedData()` in [`src/sidepanel/hooks/useSidepanelPreferences.ts`](./src/sidepanel/hooks/useSidepanelPreferences.ts).
+
+### README Banner
+
+`assets/github_showcase_banner.png` is a screenshot of [`assets/variant-handler-banner-light.html`](./assets/variant-handler-banner-light.html). Edit the HTML, then capture it again to update the PNG.
 
 ---
 
@@ -376,7 +402,7 @@ Add the `accession → symbol` mapping to `TRANSCRIPT_TO_GENE` in [`src/utils/va
 
 ## AI-Assisted Development
 
-This project was developed with AI assistance and validated against a comprehensive suite of 260+ unit tests to ensure parsing accuracy and safety.
+This project was developed with AI assistance and is checked by 500+ unit tests, 11 Playwright end-to-end tests, and strict TypeScript. Agents working in this repository should read [`AGENTS.md`](./AGENTS.md) first.
 
 ---
 

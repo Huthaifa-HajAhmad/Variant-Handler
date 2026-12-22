@@ -9,7 +9,7 @@
 ## 1. Variant Parsing
 
 ### 1.1 Structural & Copy-Number Variants — Not Supported
-The parser handles **SNVs and small indels** (`del`/`ins`/`dup`/`delins`/`inv` expressed in HGVS sequence notation with explicit positions). Genomic coordinates for transcript-only inputs are resolved at runtime by the enrichment layer (ClinVar direct + Ensembl VEP). It cannot parse:
+The parser handles **SNVs and small indels** (`del`/`ins`/`dup`/`delins`/`inv` expressed in HGVS sequence notation with explicit positions). Genomic coordinates for transcript-only inputs are resolved at runtime by the live lookup pipeline (VariantValidator, GeneBe, dbNSFP, ClinVar). It cannot parse:
 - Copy-number variants (CNVs): `del(17)(p13.1)`, `MLPA-confirmed del exon 7-10`, large-scale gains/losses
 - Translocations: `t(9;22)(q34;q11)`
 - Cytogenetic-notation inversions/duplications (`inv(3)(q21q26.2)`, cytogenetic `dup`)
@@ -32,18 +32,21 @@ HGVSr notation (`r.76a>u`) is not recognised. The parser will return `isValid: f
 All chromosome inference, canonical DB, and platform URLs assume **Homo sapiens GRCh38/37**. Mouse (`mm10`), zebrafish (`danRer11`), and other model organisms are not handled.
 
 ### 1.5 No Colloquial-Shorthand Resolution (R1)
-The parser is strictly notation-based. It does **not** resolve colloquial disease aliases like `delta-F508` — those require a hardcoded lookup table (the former canonical hotspot database, now removed) which was inconsistent with the parsing mission and caused a coordinate-verification bug. Gene-prefixed inputs (`PAH:c.1222C>T`) still backfill the default transcript via `GENE_TO_DEFAULT_TRANSCRIPT` (notation-based), but genomic coordinates now come from the enrichment layer (ClinVar direct + Ensembl VEP), not a static table.
+The parser is strictly notation-based. It does **not** resolve colloquial disease aliases like `delta-F508` — those require a hardcoded lookup table (the former canonical hotspot database, now removed) which was inconsistent with the parsing mission and caused a coordinate-verification bug. Gene-prefixed inputs (`PAH:c.1222C>T`) still backfill the default transcript via `GENE_TO_DEFAULT_TRANSCRIPT` (notation-based), but genomic coordinates now come from the live lookup pipeline, not a static table.
 
 ---
 
 ## 2. HGVS Normalisation
 
-### 2.1 Left-Alignment Depends on Live Enrichment (Q2/R2)
+### 2.1 Normalised Coordinates Depend on Live Enrichment
 Two regimes:
 
-- **Live Enrichment ON:** the enrichment hook queries **Ensembl VEP** (`rest.ensembl.org`), which returns `hgvsg` — a true HGVS-left-aligned genomic coordinate. This **is** real left-alignment; it is not a "secondary API call trade-off" because the VEP call already runs for gene/coding resolution. The VEP `hgvsg` overrides the parser's trimmed coordinates for the resolved variant.
+- **Live Enrichment ON:** for transcript (`c.`), rsID and gene inputs, the genomic coordinate (`hgvsg`) comes from **VariantValidator** (dual-assembly mapping) or **GeneBe** `/v2/convert`. These services normalise the variant against the reference genome, and their `hgvsg` replaces the parser's coordinates. Genomic inputs (HGVSg, VCF) keep the coordinates you typed; the UCSC reference check (§2.2) confirms the reference allele.
 
-- **Live Enrichment OFF:** `normaliseAlleles()` performs only VCF-style prefix/suffix **trimming**. Without the reference genome (which a browser extension can't bundle at hundreds of MB), alleles are not guaranteed left-aligned. `chr7:g.117559591TT>-` and `chr7:g.117559590CTT>C` may produce different query keys even when they describe the same event. **Mitigation:** the R2 ClinVar-direct layer supplies build-correct coordinates (but not alleles) even for some offline-ish flows; for full left-alignment, enable Live Enrichment.
+- **Live Enrichment OFF:** `normaliseAlleles()` performs only VCF-style prefix/suffix **trimming**. Without the reference genome (which a browser extension can't bundle at hundreds of MB), alleles are not guaranteed left-aligned. `chr7:g.117559591TT>-` and `chr7:g.117559590CTT>C` may produce different query keys even when they describe the same event. For normalised coordinates, enable Live Enrichment.
+
+### 2.1a Copied and OncoKB HGVS Is Not 3′-Shifted Offline
+When the extension writes HGVS itself (the Workbench copy value when no enrichment result is available, and OncoKB links), `toHgvsGenomic()` turns VCF-style alleles into valid HGVS: `del`, `ins`, `dup` and `delins` with the right position ranges. It does **not** apply the HGVS 3′ rule, which moves a deletion or duplication inside a repeat to its right-most position, because that needs the reference sequence around the variant. A deletion in a repeat can therefore be written at a different (still correct) position than the one ClinVar uses. With Live Enrichment ON, the copy value uses the enrichment result instead.
 
 ### 2.2 Reference Allele Validation Requires Live Enrichment
 - **Live Enrichment ON:** The extension now dynamically queries the UCSC Sequence API to validate that the user-supplied reference allele (`ref`) matches the reference genome at the given position (for both SNVs and structural variants). If a mismatch is detected, a warning banner is displayed in the Workbench.
@@ -51,32 +54,36 @@ Two regimes:
 
 ---
 
-## 3. Live Enrichment (Layered: MyVariant → ClinVar direct → Ensembl VEP)
+## 3. Live Enrichment
 
-### 3.1 Layered Sources & Failure Modes (R2)
-Enrichment is no longer single-source. The hook queries, in order, and merges:
-1. **MyVariant.info** (`api.myvariant.info`) — fast cached path; supplies rsID, gnomAD genome AF, ClinVar snapshot, gene/HGVSc in one call. No SLA; if down, the layer below fills what it can.
-2. **ClinVar E-utilities direct** (`eutils.ncbi.nlm.nih.gov`) — authoritative; supplies **current** ClinVar significance/review (no MyVariant lag), dbSNP rsID via xrefs, and genomic coordinates for **both** GRCh38 and GRCh37 ( ClinVar `variation_loc[]` ). Does **not** supply alleles ( ClinVar ref/alt are empty ) — Ensembl VEP `hgvsg` remains the allele resolver. NCBI E-utilities rate-limit at 3 req/sec anonymous; the 800 ms debounce + in-flight dedup keep a single user under it.
-3. **Ensembl VEP** (`rest.ensembl.org` / `grch37.rest.ensembl.org`) — gene/HGVSc/HGVSg and true left-aligned alleles when MyVariant didn't resolve them; also provides GRCh38→GRCh37 liftover via `/map`.
+### 3.1 Sources & Failure Modes
+Each lookup first resolves coordinates, then queries these sources together and merges the results (see `doc/ARCHITECTURE.md`):
+1. **VariantValidator** — RefSeq transcript validation, MANE Select mapping, and coordinates on both GRCh38 and GRCh37.
+2. **GeneBe** — transcript mapping, gnomAD v4.1 genome/exome frequencies, REVEL, AlphaMissense, BayesDel, SpliceAI, ACMG criteria, and point liftover. Anonymous use is rate-limited; personal GeneBe credentials in Settings raise the limit.
+3. **ProtVar** — UniProt isoform and amino-acid context.
+4. **UCSC Genome Browser API** — reference allele check, gnomAD v4.1 exome/genome frequencies (GRCh38 SNVs only), and CADD v1.7.
+5. **All of Us** — CDR v8 frequencies on GRCh38; dbNSFP's 250K frequencies on GRCh37.
+6. **dbNSFP v5.4c** — predictor scores and coordinate fallback; can be set to Auto, Quota Saver, a custom server, or Off.
+7. **ClinVar E-utilities** — current significance, review status, VCV ID and rsID. NCBI allows 3 requests per second without a key (10 with one).
 
-**No gnomAD direct API** exists (the GraphQL endpoint is unofficial/unstable), so if MyVariant is down, gnomAD AF is simply unavailable — the other layers can't replace it. ClinVar direct + Ensembl still provide significance, rsID, and coordinates.
+Every source can fail on its own. A failed source shows **"Unavailable"** rather than "Not found", so an outage is never mistaken for a rare variant, and results with failed sources are not cached as complete. Rate-limited (HTTP 429) calls back off per host and retry.
 
 ### 3.2 Batch Queue — No Bulk Enrichment
-Enrichment fires only for the **currently active variant**. Variants sitting in the batch queue are not pre-enriched in the background. Switching between queue items triggers individual 800 ms debounced lookups. (R3 mitigates export staleness by snapshotting enrichment onto each queue item when it was active.)
+Enrichment fires only for the **currently active variant**. Variants sitting in the batch queue are not pre-enriched in the background. Switching between queue items triggers individual lookups (300 ms debounce, so fast clicking does not start a lookup per click). (R3 mitigates export staleness by snapshotting enrichment onto each queue item when it was active.)
 
-### 3.3 gnomAD Allele Frequency — Genome Dataset Only
-The AF returned from MyVariant.info maps to `gnomad_genome.af.af` (total allele frequency across all populations, genome dataset). It does **not** expose:
+### 3.3 gnomAD Allele Frequency — Totals Only
+gnomAD v4.1 exome and genome frequencies come from GeneBe and from UCSC's gnomAD tracks. The UCSC path skips indels on purpose: its tracks use padded VCF alleles that cannot be matched reliably without the reference sequence. The extension does **not** show:
 - Population-stratified frequencies (AFR, EUR, ASJ, etc.)
-- gnomAD exome vs genome split
 - Hemizygous counts for chrX/chrY variants
+- Filtering allele frequency (FAF) or popmax
 
 ### 3.4 ClinVar Currency
-ClinVar significance/review now come **directly** from NCBI E-utilities (R2), which reflects live ClinVar — the MyVariant-lag concern is resolved for the significance/review/rsID fields. Always verify significance against [NCBI ClinVar](https://www.ncbi.nlm.nih.gov/clinvar/) directly for clinical decisions, as ClinVar itself is a living database.
+ClinVar significance/review come **directly** from NCBI E-utilities, which reflects live ClinVar. GeneBe's ClinVar copy is used only when the direct query finds nothing, and is labelled "ClinVar via GeneBe". Always verify significance against [NCBI ClinVar](https://www.ncbi.nlm.nih.gov/clinvar/) directly for clinical decisions, as ClinVar itself is a living database.
 
 ### 3.5 Cache Refresh
 Enrichment results are cached for **24 hours**. The cache now lives in **`chrome.storage.session`** (R4) — in-memory, cleared when the browser closes — rather than `localStorage`. A "Force refresh live annotations" button (the circular arrow in the Variant Details header) bypasses the cache for the active variant. Settings → Data Retention & Privacy offers a "Clear all stored data" action that also clears the cache.
 
-> **Somatic calling is out of scope** — see the README "Scope & Intended Use" section. MyVariant + ClinVar direct are germline-curated; there is no COSMIC or cIViC integration. The latest release makes OncoKB and Franklin available as **launch targets** (therapeutic-actionability lookups), a trailing `(VAF 32%)` annotation is parsed for display only, and `GENE amplification/deletion` resolves to a copy-number keyword — none of which performs somatic calling or VAF-based interpretation. (The former §3.6 "Somatic Variants — Poor Coverage" is superseded by the scope statement.)
+> **Somatic calling is out of scope** — see the README "Scope & Intended Use" section. ClinVar and the frequency sources are germline-oriented; there is no COSMIC or cIViC integration. The latest release makes OncoKB and Franklin available as **launch targets** (therapeutic-actionability lookups), a trailing `(VAF 32%)` annotation is parsed for display only, and `GENE amplification/deletion` resolves to a copy-number keyword — none of which performs somatic calling or VAF-based interpretation. (The former §3.6 "Somatic Variants — Poor Coverage" is superseded by the scope statement.)
 
 ---
 
@@ -89,7 +96,7 @@ Enrichment results are cached for **24 hours**. The cache now lives in **`chrome
 
 
 ### 4.2 Liftover — Available During Enrichment Only
-GRCh38→GRCh37 coordinate liftover **does** run via Ensembl's `/map` endpoint during enrichment (`useVariantEnrichment.ts`). So when Live Enrichment is ON and the user has GRCh37 selected, a GRCh38 input is lifted over before platform URLs are built. **The gap is offline:** when enrichment is OFF (or fails), there is no liftover, and a GRCh37 coordinate with the wrong selector (or vice-versa) will point to the wrong position. The R5 bounds validator catches the most common case (a position beyond the selected build's chromosome max) but cannot catch same-range wrong-build errors.
+GRCh38→GRCh37 coordinate conversion **does** run during enrichment: VariantValidator's dual-assembly mapping first, then GeneBe point liftover checked against the UCSC hg19 sequence (`src/lib/enrichment/pipeline/liftover.ts`). So when Live Enrichment is ON and the user has GRCh37 selected, a GRCh38 input is lifted over before platform URLs are built. **The gap is offline:** when enrichment is OFF (or fails), there is no liftover, and a GRCh37 coordinate with the wrong selector (or vice-versa) will point to the wrong position. The R5 bounds validator catches the most common case (a position beyond the selected build's chromosome max) but cannot catch same-range wrong-build errors.
 
 ### 4.3 Platform URLs Not Validated Post-Construction
 The extension builds platform URLs and opens them — it does not verify that the destination page actually found the variant. A wrong build produces a working URL that returns no results, which may be mistaken for a "not found in database" result.
@@ -139,7 +146,7 @@ The three export formats (TSV, Excel, PPTX) are report-oriented. There is no exp
 Clinical reports are often required in PDF. The PPTX export provides slide-based output, but there is no direct PDF generation.
 
 ### 7.3 Enrichment Snapshot Included in Exports (R3)
-TSV and Excel exports now include an **enrichment snapshot** per queue item: dbSNP rsID, gnomAD AF, ClinVar significance, ClinVar review, and a snapshot timestamp. The snapshot is captured when each variant was active (not re-fetched at export time), so the exported enrichment data is a point-in-time view and may lag the upstream source — a staleness caveat is printed in the export header. PPT export remains note-only.
+TSV and Excel exports now include an **enrichment snapshot** per queue item: dbSNP rsID, gnomAD AF, ClinVar significance, ClinVar review, and a snapshot timestamp. The snapshot is captured when each variant was active (not re-fetched at export time), so the exported enrichment data is a point-in-time view and may lag the upstream source — a staleness caveat is printed in the export header. The PPT slide deck shows the same snapshot on each variant's slide.
 
 ---
 
@@ -148,13 +155,13 @@ TSV and Excel exports now include an **enrichment snapshot** per queue item: dbS
 ### 8.1 Variant Data Leaves the Browser — Two Distinct Channels (Q9)
 There are two separate ways variant data is transmitted, and they differ in *when* and *how much* leaks:
 
-- **Enrichment (per keystroke, default ON):** with Live Lookup enabled, every valid variant string is transmitted to `api.myvariant.info` and, for coordinate/gene resolution, `rest.ensembl.org` / `grch37.rest.ensembl.org`, and now `eutils.ncbi.nlm.nih.gov` (R2 ClinVar direct). This happens as you type (800 ms debounce) — **before** you ever click a platform. For **unpublished research variants**, **proprietary clinical data**, or variants from **identifiable patients**, disable Live Lookup in Settings before analysis.
+- **Enrichment (per keystroke, default ON):** with Live Lookup enabled, every valid variant string is transmitted to the seven lookup sources in §3.1 (GeneBe, VariantValidator, EMBL-EBI ProtVar, UCSC, All of Us, dbNSFP or your own dbNSFP server, and NCBI E-utilities). This happens as you type (300 ms debounce) — **before** you ever click a platform. For **unpublished research variants**, **proprietary clinical data**, or variants from **identifiable patients**, disable Live Lookup in Settings before analysis.
 
 - **Platform launches (per click, inherent to the tool's purpose):** navigating to any Launchpad database — ClinVar, gnomAD, UCSC, SpliceAI, VariantValidator, Franklin (Genoox), OncoKB, VarSome Clinical, VarChat, GeneBe, InterVar, dbSNP, Mutalyzer, or AlphaMissense — inherently sends the variant in the URL (e.g. `gnomad.broadinstitute.org/variant/7-117559590-ATCT-A`). This is unavoidable — it is how those databases accept a query — and happens only when you actively click a Launchpad or Autofill button. The extension does not add extra telemetry on top. Parsed VAF annotations stay local (they are displayed, never transmitted).
 
 ### 8.2 Data At Rest & Retention (R4)
 - **Enrichment cache** (variant strings + annotations) lives in **`chrome.storage.session`** — in-memory, cleared when the browser closes. This is the most sensitive persisted data, so it no longer survives a browser restart.
-- **Queue & history** (the user's workflow data) live in `localStorage` and persist across restarts; they are controlled by the "Clear data on close" toggle and "Clear all stored data" action in Settings.
+- **Queue & history** (the user's workflow data) live in `localStorage` and persist across restarts; they are controlled by the "Clear data on close" toggle and "Clear all stored data" action in Settings. Both actions also forget the saved active variant (`chrome.storage.local`) and the enrichment cache. "Clear data on close" runs when the side panel page is hidden or closed (`pagehide`).
 - **No encryption at rest.** A user-passphrase encryption scheme was considered and rejected: without a user identity in the extension, a hardcoded key is security theater (recoverable from the bundled code), and a prompted passphrase adds UX friction (lost passphrase = lost queue). The real protections are (a) Chrome extension storage is **origin-scoped** (`chrome-extension://<id>`) — unrelated sites and other extensions cannot read it; (b) the session-scoped cache reduces persisted-sensitive-data exposure; (c) the clear-on-close toggle. The physical-device-access threat remains (anyone with the machine can read localStorage); for that, rely on OS-level disk encryption, not the extension.
 
 
@@ -166,8 +173,8 @@ There are two separate ways variant data is transmitted, and they differ in *whe
 |---|---|---|
 | Scope | Germline-first; no somatic calling / VAF interpretation / TMB or MSI (OncoKB & Franklin lookups and VAF display are supported in the latest release) | High (by use case) |
 | Parser | No cytogenetic/structural CNVs, translocations, RNA-level notation, or multi-allelic notation (copy-number shorthand is limited to the curated gene set) | High |
-| Normalisation | Left-alignment only when Live Enrichment ON (VEP hgvsg); trim-only when OFF | Medium |
-| Enrichment | Layered (MyVariant→ClinVar direct→Ensembl); no gnomAD direct API; 3 req/sec NCBI limit | Medium |
+| Normalisation | Provider-normalised coordinates only when Live Enrichment ON; trim-only when OFF | Medium |
+| Enrichment | Seven concurrent sources; each can fail independently; GeneBe and NCBI rate limits | Medium |
 | Build detection | Heuristic matching; liftover during enrichment; bounds validator when OFF; alternative-build sequence mismatch validator | Medium |
 | Browser | Chromium-only (MV3 Side Panel API) | High |
 | Queue | No file import; no drag-reorder; history cap configurable (default 100) | Low–Medium |

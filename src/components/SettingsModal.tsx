@@ -25,7 +25,7 @@ interface SettingsModalProps {
   themeId: string;
   onSelectTheme: (id: string) => void;
   onClose: () => void;
-  /** Whether the MyVariant.info live lookup is enabled. */
+  /** Whether live lookups (annotation providers) are enabled. */
   liveEnrichmentEnabled: boolean;
   onToggleLiveEnrichment: (value: boolean) => void;
   clearOnCloseEnabled: boolean;
@@ -214,8 +214,7 @@ export default function SettingsModal({
   };
 
   const handleClearAll = () => {
-    onClearAllData();
-    clearProviderConfig();
+    onClearAllData(); // also clears the provider config
     const resetCfg = { ...DEFAULT_PROVIDER_CONFIG };
     lastCommittedConfigRef.current = JSON.stringify(resetCfg);
     setProviderConfig(resetCfg);

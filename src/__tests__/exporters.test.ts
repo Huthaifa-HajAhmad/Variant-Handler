@@ -50,13 +50,12 @@ describe('Exporters module', () => {
     expect(alertMessage).toContain('Workspace is empty');
   });
 
-  it('exportTSV sanitizes formula injection characters (=, +, -, @) on indels, genes, and notes', () => {
+  it('exportTSV sanitizes formula injection characters (=, +, -, @) on indels, genes, and enrichment fields', () => {
     const queue: BatchItem[] = [
       {
         id: '1',
         input: 'chr7:g.140753336del',
         gene: '=HYPERLINK("http://evil.com")',
-        note: '+cmd|/C calc!A1',
         enrichmentSnapshot: {
           rsId: '@SUM(1,2)',
           gnomadAf: 0.001,
@@ -76,7 +75,6 @@ describe('Exporters module', () => {
 
     // Verify TSV columns are escaped with leading single quote
     expect(content).toContain("'=HYPERLINK(\"http://evil.com\")");
-    expect(content).toContain("'+cmd|/C calc!A1");
     expect(content).toContain("'@SUM(1,2)");
     expect(content).toContain("'-Pathogenic");
     expect(content).toContain("'=2+2");
@@ -92,7 +90,6 @@ describe('Exporters module', () => {
         id: '2',
         input: '12-25245350-C-T',
         gene: undefined as any,
-        note: 'test note',
       },
     ];
 
@@ -103,5 +100,38 @@ describe('Exporters module', () => {
     expect(() => {
       exportPPT(queueWithNullGene, [], onAlert);
     }).not.toThrow();
+  });
+
+  it('exports have no notes column, and each slide shows the saved lookup snapshot instead', () => {
+    const queue: BatchItem[] = [
+      {
+        id: '3',
+        input: 'chr7:g.140753336A>T',
+        gene: 'BRAF',
+        enrichmentSnapshot: { rsId: 'rs113488022', gnomadAf: 0.0001, clinvarSignificance: 'Pathogenic', clinvarReview: 'reviewed by expert panel', snapshotAt: 0 },
+      },
+    ];
+
+    exportTSV(queue, [], onAlert);
+    const tsv = createdContents.at(-1)!;
+    exportExcel(queue, [], onAlert);
+    const xls = createdContents.at(-1)!;
+    exportPPT(queue, [], onAlert);
+    const ppt = createdContents.at(-1)!;
+    expect(tsv).toContain('CLINICAL VARIANT BATCH QUEUE');
+    expect(xls).toContain('Variant Coordinate');
+    expect(ppt).toContain('Case Discussion');
+
+    expect(tsv).not.toMatch(/Notes/i);
+    expect(xls).not.toMatch(/Notes/i);
+    expect(ppt).not.toMatch(/annotations recorded|Review Observations/i);
+    expect(ppt).toContain('rs113488022');
+    expect(ppt).toContain('Pathogenic');
+  });
+
+  it('marks Excel cells as text, so values like =1+1 are not run as formulas', () => {
+    exportExcel([{ id: '4', input: '=1+1', gene: '=HYPERLINK("http://evil.example")' }], ['=2+2'], onAlert);
+    const xls = createdContents.at(-1)!;
+    expect(xls).toMatch(/td\s*\{[^}]*mso-number-format:\s*"\\@"/);
   });
 });

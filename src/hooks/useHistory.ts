@@ -11,9 +11,10 @@
  *  - Debounce timer is cleaned up on component unmount.
  */
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { STORAGE_KEYS } from '../lib/storageKeys';
 
-const STORAGE_KEY  = 'variantstream_sidepanel_history';
-const CAP_KEY      = 'variantstream_history_cap';
+const STORAGE_KEY  = STORAGE_KEYS.history;
+const CAP_KEY      = STORAGE_KEYS.historyCap;
 const DEFAULT_CAP  = 100;
 const DEBOUNCE_MS  = 600;
 

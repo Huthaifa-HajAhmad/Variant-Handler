@@ -7,6 +7,7 @@
  */
 
 import { isSafeUrl } from '../../utils/sanitize';
+import { STORAGE_KEYS } from '../storageKeys';
 
 export type DbnsfpMode = 'auto' | 'fallback' | 'custom' | 'off';
 
@@ -24,7 +25,7 @@ export interface UserProviderConfig {
   ncbiApiKey: string;
 }
 
-export const PROVIDER_CONFIG_STORAGE_KEY = 'variantstream_provider_config_v1';
+export const PROVIDER_CONFIG_STORAGE_KEY = STORAGE_KEYS.providerConfig;
 export const DEFAULT_DBNSFP_BASE_URL = 'https://query.dbnsfp.org';
 
 export const DEFAULT_PROVIDER_CONFIG: UserProviderConfig = {
@@ -137,9 +138,9 @@ export function loadProviderConfig(): UserProviderConfig {
 }
 
 /**
- * Persists per-user provider preferences strictly in side-panel `localStorage`
- * and scrubs any legacy `chrome.storage.local` copies so credentials are never
- * exposed to third-party content script storage.
+ * Persists per-user provider preferences strictly in side-panel `localStorage`,
+ * never in `chrome.storage`, which content scripts can read. Old releases kept
+ * a copy there; the start-up migration in storageKeys.ts deletes it.
  */
 export function saveProviderConfig(cfg: UserProviderConfig): UserProviderConfig {
   const clean = normaliseConfig(cfg);
@@ -148,9 +149,6 @@ export function saveProviderConfig(cfg: UserProviderConfig): UserProviderConfig 
     localStorage.setItem(PROVIDER_CONFIG_STORAGE_KEY, serialized);
   } catch {
     // ignore storage quota errors
-  }
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    chrome.storage.local.remove(PROVIDER_CONFIG_STORAGE_KEY).catch(() => {});
   }
   return clean;
 }
@@ -161,9 +159,6 @@ export function clearProviderConfig(): void {
     localStorage.removeItem(PROVIDER_CONFIG_STORAGE_KEY);
   } catch {
     // ignore
-  }
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    chrome.storage.local.remove(PROVIDER_CONFIG_STORAGE_KEY).catch(() => {});
   }
 }
 

@@ -1,40 +1,28 @@
-import React, { Component, ReactNode } from 'react';
+import { Component, ErrorInfo, ReactNode } from 'react';
 
 export interface ErrorBoundaryProps {
   children?: ReactNode;
-  fallback?: ReactNode | ((error: Error, errorInfo?: any) => ReactNode);
+  fallback?: ReactNode | ((error: Error, errorInfo?: ErrorInfo) => ReactNode);
 }
 
 export interface ErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
-  errorInfo?: any;
+  errorInfo?: ErrorInfo | null;
 }
 
-export default class ErrorBoundary extends (Component as {
-  new (props: ErrorBoundaryProps): {
-    props: ErrorBoundaryProps;
-    state: ErrorBoundaryState;
-    setState(state: Partial<ErrorBoundaryState> | ((prevState: ErrorBoundaryState) => Partial<ErrorBoundaryState>)): void;
-    render(): ReactNode;
+export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  override state: ErrorBoundaryState = {
+    hasError: false,
+    error: null,
+    errorInfo: null,
   };
-}) {
-  override state: ErrorBoundaryState;
-
-  constructor(props: ErrorBoundaryProps) {
-    super(props);
-    this.state = {
-      hasError: false,
-      error: null,
-      errorInfo: null,
-    };
-  }
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return { hasError: true, error };
   }
 
-  componentDidCatch(error: Error, errorInfo: any) {
+  override componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     this.setState({ errorInfo });
     console.error('[VariantHandler] Uncaught error in component tree:', error, errorInfo);
   }
@@ -99,5 +87,3 @@ export default class ErrorBoundary extends (Component as {
     return this.props.children;
   }
 }
-
-export { ErrorBoundary };

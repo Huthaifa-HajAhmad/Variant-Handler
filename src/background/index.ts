@@ -9,16 +9,6 @@ if (typeof chrome !== 'undefined' && chrome.sidePanel) {
     .catch((error) => console.error('[Variant Handler] Error setting side panel behavior:', error));
 }
 
-// Reset the panel-open flag on startup/install so the content-script button
-// does not reappear from a previous session before the panel is opened.
-function resetPanelState(): void {
-  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.set({ variantHandlerPanelOpen: false }).catch(() => {});
-  }
-}
-chrome.runtime.onStartup.addListener(resetPanelState);
-chrome.runtime.onInstalled.addListener(resetPanelState);
-
 import { isSafeUrl } from '../utils/sanitize';
 import {
   registerPendingNav,
@@ -59,11 +49,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name === 'variant-handler-panel') {
       openPanelPorts.add(port);
-      chrome.storage.local.set({ variantHandlerPanelOpen: true }).catch(() => {});
       port.onDisconnect.addListener(() => {
         openPanelPorts.delete(port);
         if (openPanelPorts.size === 0) {
-          chrome.storage.local.set({ variantHandlerPanelOpen: false }).catch(() => {});
           for (const controller of activeFetches.values()) {
             controller.abort();
           }

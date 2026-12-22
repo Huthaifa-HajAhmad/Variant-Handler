@@ -5,7 +5,6 @@ node_modules/
 dist/
 build/
 *.zip
-!release/*.zip
 *.tar.gz
 
 # Testing & Coverage
@@ -40,4 +39,7 @@ Thumbs.db
 
 # Scratch and Temporary Render Files
 scratch/
+
+# Claude Code mirror of the Kanvas skill; canonical copy lives in .agents/skills/kanvas/
+/.claude/skills/kanvas/
 

@@ -252,11 +252,7 @@ describe('validateRefAllele', () => {
 
   it('returns warning string when reference allele mismatches genome sequence', async () => {
     const parsed = parseVariant('chr7:g.140753336A>T');
-    let fetchedUrl = '';
-    const mockFetch = async (url: string) => {
-      fetchedUrl = url;
-      return { dna: 'T' };
-    };
+    const mockFetch = async () => ({ dna: 'T' });
 
     const res = await validateRefAllele(parsed, 'GRCh38', mockFetch);
     expect(res).not.toBeNull();

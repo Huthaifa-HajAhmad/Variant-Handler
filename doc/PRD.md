@@ -1,6 +1,6 @@
 # Product Requirements Document — Variant Handler Extension
 
-**Version:** 1.8.0 | **Status:** Active Development
+**Version:** 2.8.0 | **Status:** Active Development
 
 > **Scope:** Rare-disease (germline) genomics is the primary use case. Handles SNVs and small sequence-level indels; does **not** support cytogenetic/structural CNVs, translocations, or somatic calling / VAF-based workflows. The latest release supports oncology **lookups** via Franklin and OncoKB launch buttons, plus parsing of trailing `(VAF 32%)` report annotations and the `GENE amplification/deletion` shorthand. See the top-level README "Scope & Intended Use" and [`LIMITATIONS.md`](./LIMITATIONS.md).
 
@@ -16,7 +16,7 @@ Variant Handler acts as a persistent, format-aware clipboard that:
 3. Presents launch buttons to 16 clinical databases, each pre-formatted for that platform's expected input
 4. Autofills the reformatted variant directly into the target site's search field
 
-It also provides a multi-variant worklist with clinical notes, search history, and three export formats (TSV, styled Excel, clinical slide deck).
+It also provides a multi-variant worklist with saved lookup snapshots, search history, and three export formats (TSV, styled Excel, clinical slide deck).
 
 ---
 
@@ -28,7 +28,7 @@ It also provides a multi-variant worklist with clinical notes, search history, a
 | Cross-portal interoperability | Content script injects an autofill button into 15 supported clinical databases; format translation is automatic |
 | Diagnostic workflow continuity | Batch queue with `localStorage` persistence survives browser restart; history debounced to avoid noise |
 | Cohort export | TSV for downstream analysis; styled XLS for lab records; HTML slide deck for MDT case discussions |
-| Security | All user-derived strings sanitised before HTML export; `https:`-only URL validation; optional live lookup (MyVariant.info / Ensembl) can be disabled in Settings for sensitive variants; no third-party favicon/analytics requests |
+| Security | All user-derived strings sanitised before HTML export; `https:`-only URL validation; optional live lookup (GeneBe, VariantValidator, ProtVar, UCSC, All of Us, dbNSFP, ClinVar) can be disabled in Settings for sensitive variants; no third-party favicon/analytics requests |
 
 ---
 
@@ -69,7 +69,7 @@ It also provides a multi-variant worklist with clinical notes, search history, a
 **Accuracy requirements:**
 - Two-digit chromosomes must never be parsed as single-digit (chr12 ≠ chr1)
 - Genomic regexes are anchored at `^` so a transcript accession can't partial-match a genomic token (N5)
-- Transcript version differences (NM_000277.2 vs .5) resolve the same notation fields; genomic coordinates come from the enrichment layer (ClinVar direct + Ensembl VEP), not a static table
+- Transcript version differences (NM_000277.2 vs .5) resolve the same notation fields; genomic coordinates come from the live lookup pipeline (VariantValidator, GeneBe, dbNSFP, ClinVar), not a static table
 - NC_ genomic accessions use `g.` notation and are classified as genomic, not coding (T3)
 
 ### 4.2 Platform Launchpad
@@ -77,7 +77,7 @@ It also provides a multi-variant worklist with clinical notes, search history, a
 **Input:** Parsed variant + active platform list
 
 **Behaviour:**
-- Grid of 8 platform buttons (3 × 3 layout)
+- Grid of 19 platform buttons
 - Button is **enabled** when the parsed variant provides all fields required by that platform
 - Button is **disabled** with a tooltip when fields are missing
 - On click: opens platform URL in a new tab using `window.open('url', '_blank', 'noopener,noreferrer')`
@@ -87,32 +87,32 @@ It also provides a multi-variant worklist with clinical notes, search history, a
 - `UCSC`: chrom + pos (coordinate format, with correct end position for indels)
 - `VariantValidator`: transcript + coding change (HGVSc format)
 - `ClinVar`, `dbSNP`, `Mutalyzer`, `AlphaMissense`: raw input (no special requirements)
+- Full per-platform table: `doc/features.md` §2.1
 
 ### 4.3 Batch Worklist Queue
 
-**Storage:** `localStorage` key `variantstream_sidepanel_queue`
+**Storage:** `localStorage` key `variant_handler_sidepanel_queue`
 
-**Item schema:** `{ id, input, gene, note }`
+**Item schema:** `{ id, input, gene, enrichmentSnapshot? }`
 
 **Behaviour:**
 - Items persist across browser restart
-- Significance: `Pathogenic | VUS | Benign | Unclassified` (keyboard shortcuts: Alt+1/2/3)
-- Free-text notes auto-saved to queue
+- The live lookup result (rsID, gnomAD AF, ClinVar) is saved onto the item while it is active
 - Click any item to load it into the workbench
 - Items removable individually
 
 **Data integrity:**
 - Shape-validated on read — malformed items dropped, not propagated
-- Significance validated at runtime against the known set — tampered values coerced to `Unclassified`
+- Lookup snapshots are kept only if their shape is valid and their time is a real date
 
 ### 4.4 Search History
 
-**Storage:** `localStorage` key `variantstream_history`
+**Storage:** `localStorage` key `variant_handler_sidepanel_history`
 
 **Behaviour:**
 - Automatically records successful (valid) variant parses
 - 600 ms debounce — partial entries not recorded
-- Max 20 entries; oldest dropped on overflow
+- 100 entries by default (20, 50, 200 or 500 in Settings); oldest dropped on overflow
 - Fully clearable
 
 ### 4.5 Export Suite
@@ -168,8 +168,8 @@ Preference persisted. Toggle remembers last dark theme when returning from light
 
 ## 6. Non-Goals (Out of Scope)
 
-- **Live variant annotation API** — implemented (R2): layered enrichment via MyVariant.info + ClinVar E-utilities direct + Ensembl VEP. No gnomAD direct API (unofficial/unstable).
-- **GRCh37 support** — implemented: build selector, Ensembl liftover during enrichment, ClinVar direct supplies both-build coords, bounds validator catches mismatches
+- **Live variant annotation API** — implemented: concurrent pipeline over GeneBe, VariantValidator, ProtVar, UCSC (gnomAD v4.1, CADD), All of Us, dbNSFP and ClinVar E-utilities (see `doc/ARCHITECTURE.md`).
+- **GRCh37 support** — implemented: build selector, VariantValidator dual-assembly mapping and sequence-checked GeneBe liftover, ClinVar both-build coords, bounds validator catches mismatches
 - **Multi-user / team sync** — no server backend; data is entirely local
 - **FHIR / HL7 integration** — not a clinical data exchange tool
 - **Firefox / Safari support** — Side Panel API is Chrome/Edge only
@@ -183,7 +183,7 @@ Preference persisted. Toggle remembers last dark theme when returning from light
 | High | Icon assets | Add `assets/icon{16,32,48,128}.png` (manifest is ready) |
 | High | Exporter unit tests | JSDOM setup required for HTML assertion |
 | High | GDPR sanitised export mode | Option to strip diagnostics trace (raw input) from exported files |
-| Medium | Settings presets UI | Wire `CLINICAL_PRESETS` (PanelApp, DECIPHER) into Settings toggles — Franklin now ships in `INITIAL_PLATFORMS` |
+| Medium | Optional portals | Add PanelApp and DECIPHER behind a Settings toggle (the unused preset data was removed in v2.8.0; Franklin ships in `INITIAL_PLATFORMS`) |
 | Medium | ClinVar accession input | Accept `VCV000036974` / `RCV` accession numbers as input format |
 | Low | HGVS left-normalisation | Normalise indels before URL construction |
 | Low | History search/filter | Filter history panel by gene or coordinate substring |

@@ -1,4 +1,3 @@
-import React from 'react';
 import { FileText, FileSpreadsheet, Presentation, Download, Database } from 'lucide-react';
 import { ColorTheme } from '../lib/themes';
 import { BatchItem } from '../lib/types';

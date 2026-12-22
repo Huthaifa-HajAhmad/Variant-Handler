@@ -33,7 +33,7 @@ describe('parseVariant — bounded cost on hostile whitespace (R-01)', () => {
   it('rejects over-long input with a diagnostic', () => {
     const r = parseVariant('A'.repeat(5000));
     expect(r.isValid).toBe(false);
-    expect(r.diagnostics.join(' ')).toMatch(/exceeds/i);
+    expect((r.diagnostics ?? []).join(' ')).toMatch(/exceeds/i);
   });
 
   it('treats tabs and non-breaking spaces like spaces', () => {

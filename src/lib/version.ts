@@ -3,13 +3,15 @@
  * Single source of truth for all frontend UI components and badge notifications.
  */
 
-export const APP_VERSION = '2.7.0';
+import { whatsNewSeenKey } from './storageKeys';
+
+export const APP_VERSION = '2.8.0';
 
 /**
  * Version-scoped localStorage key so every release automatically
  * prompts users with the "✨ New" badge until viewed.
  */
-export const WHATS_NEW_STORAGE_KEY = `variantstream_whats_new_seen_v${APP_VERSION}`;
+export const WHATS_NEW_STORAGE_KEY = whatsNewSeenKey(APP_VERSION);
 
 export interface ReleaseFeature {
   title: string;
@@ -24,23 +26,23 @@ export interface ReleaseNote {
 
 export const LATEST_RELEASE: ReleaseNote = {
   version: APP_VERSION,
-  date: '2026-12-16',
+  date: '2026-12-22',
   highlights: [
     {
-      title: '🧬 MANE Transcript Ladder & Designation Badge',
-      desc: 'Arbitrates transcripts along MANE Select > MANE Plus Clinical > Canonical / RefSeq Select > Alternative (NM_ > ENST > NR_), enforces version-exact transcript pinning and anti-chimera GENE:c. guards, and displays #coding-transcript-badge on Coding Sequence.',
+      title: '🔒 Clear Data on Close Now Works',
+      desc: 'With the setting on, your worklist, history, last variant and lookup cache are removed when the panel closes, and the last variant is never saved to disk. "Clear all stored data" now also forgets the last variant.',
     },
     {
-      title: '📡 Dedicated Query Status Card',
-      desc: 'Moves live lookup telemetry into a dedicated Query Status card displaying Resolved, Partial, Warning, Ambiguous, Unavailable, No match, Failed, Querying, and Idle states alongside the build readout, borderless provider chain, and Refresh control.',
+      title: '🧬 Valid HGVS for Copies and OncoKB',
+      desc: 'Copied genomic values and OncoKB links now use proper del, ins, dup and delins notation for multi-base changes instead of an internal key format.',
     },
     {
-      title: '🔬 ClinGen SVI Calibrated In Silico Predictors',
-      desc: 'Always-expanded single-spine tabular-nums card using Pejaver et al. (2022) calibrated bands for REVEL and CADD v1.7, model-aware BayesDel (noAF vs addAF) thresholds, fail-safe Uncertain handling, and Loading / Unavailable / No data row states.',
+      title: '📤 Cleaner, Safer Exports',
+      desc: 'Excel cells are marked as text so values like =HYPERLINK(...) never run as formulas. The empty notes column is gone, and each slide now shows the saved lookup result (rsID, gnomAD, ClinVar).',
     },
     {
-      title: '✨ Workbench Alignment, Theme & Accessibility Polish',
-      desc: 'Top-aligns ClinVar Status, adds a copyable Gene Symbol without false Live badges, fixes Tailwind v4 dark variant detection for Slate/Emerald dark themes, and hardens PlatformUnavailableModal focus and synchronous Escape dismissal.',
+      title: '⚡ Fewer Duplicate Lookups & Smoother Updates',
+      desc: 'VariantValidator and dbNSFP are no longer queried twice per variant, Refresh no longer leaves a lookup running, and your saved settings move automatically to the new storage names.',
     },
   ],
 };

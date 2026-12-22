@@ -6,6 +6,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [2.8.0] — 2026-12-22
+
+### 🐛 Fixes
+- **Clear data on close now works** — it ran from a React clean-up that never fires when the panel closes. It now runs on the `pagehide` event and also forgets the saved active variant and the lookup cache.
+- **"Clear all stored data" also forgets the saved active variant**, so it is no longer restored when the panel reopens.
+- **Valid HGVS for copied values and OncoKB links** — multi-base changes are written as `del`, `ins`, `dup` or `delins` instead of the internal `chr:g.posREF>ALT` key (`toHgvsGenomic`, `formatGenomicKeyAsHgvs`).
+- **No duplicate VariantValidator and dbNSFP requests** — when a coordinate lookup already ran these providers, the follow-up task re-checks before calling them again.
+- **Clear data on close is reliable** — with the setting on, the active variant is never saved to disk, and leftovers from a close that Chrome cut short are deleted on the next open.
+- **Build named in the input stays session-only** — choosing a suggestion that names a build no longer changes your saved default build, matching typed input.
+- **dbNSFP status shows "skipped"** (not "ok") when dbNSFP skipped an ambiguous query.
+- **Safer start-up migration** — the old lookup cache is dropped instead of copied, and a value too big to move stays under its old name, so a nearly full storage cannot stop the panel from opening. Old-version chrome.storage keys (including saved API keys) are deleted even when "Clear data on close" is on.
+- **Refresh no longer leaks a lookup** — a cancelled lookup finishing late could release the refreshed one, which then kept running after you moved to another variant.
+- **Excel export treats every cell as text**, so a value such as `=HYPERLINK(...)` is shown, never run as a formula.
+- **Corrupt saved snapshot times** are dropped when the worklist loads instead of breaking the TSV export.
+- **A build named in the input re-applies on every new input**, even with live lookup off.
+- **HGVS edge cases** — multi-base "no change" covers its full range, and an insertion before base 1 is written as `delins`.
+
+### ♻️ Storage & Clean-up
+- **Storage keys renamed** from `variantstream_*` to `variant_handler_*`, all declared in `src/lib/storageKeys.ts`. Saved values move automatically on first start; nothing is lost.
+- **Removed write-only storage** — seven `chrome.storage.local` copies of variant data and the `variantHandlerPanelOpen` flag were written but never read.
+- **Worklist notes removed** — the app had no way to write notes, so the empty notes column is gone from TSV and Excel exports; each slide now shows the saved lookup snapshot instead.
+- **Removed dead code** — unused Footer, AnalysisNotesSection, clinical presets (`portals.ts`), obsolete cache cut-off date, unused imports and test variables, and the `autoprefixer` dependency.
+
+### 🏗️ Developer Experience
+- **Split large files** — `useVariantEnrichment.ts` (2,161 lines) now delegates to `src/lib/enrichment/pipeline/` (one file per step); `sidepanel/index.tsx` (554 lines) now uses focused hooks and tab components; `utils/exporters.ts` is now `utils/exporters/` with one file per format (output byte-identical).
+- **Strict TypeScript with React types** — added `@types/react` / `@types/react-dom` and `strict: true`, so component props are type-checked.
+- **Cross-platform scripts** — `npm run clean` and `npm run package` no longer need `rm` or `tar`; packaging uses a small built-in zip writer (`scripts/zipWriter.ts`).
+- **Release zips leave git** — they are attached to GitHub Releases instead; `release/` keeps only the notes.
+- Removed the AI Studio `DISABLE_HMR` dev-server block and the unused `@` path alias.
+- Docs updated: README (structure, scripts, releasing, autofill), ARCHITECTURE (messaging, stored data), LIMITATIONS (offline HGVS 3′ rule).
+
 ## [2.7.0] — 2026-12-16
 
 ### 🧬 MANE Transcript Ladder & Anti-Chimera Arbitration

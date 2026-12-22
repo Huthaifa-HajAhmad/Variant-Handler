@@ -268,15 +268,12 @@ export function mergeResolvedGenomic(
   parsed: ParsedVariant,
   enrichment?: { hgvsg?: string; rsId?: string } | null,
 ): ParsedVariant {
-  if (!enrichment?.hgvsg && !enrichment?.rsId) return parsed;
-  if (!enrichment?.hgvsg && enrichment?.rsId) {
-    if (!parsed.rsId) {
-      return { ...parsed, rsId: enrichment.rsId };
-    }
-    return parsed;
+  const hgvsg = enrichment?.hgvsg;
+  if (!hgvsg) {
+    return enrichment?.rsId && !parsed.rsId ? { ...parsed, rsId: enrichment.rsId } : parsed;
   }
 
-  const resolved = parseVariant(enrichment.hgvsg);
+  const resolved = parseVariant(hgvsg);
   if (!resolved.isValid) return parsed;
 
   const userHasCoords = !!parsed.chromosome && !!parsed.position;

@@ -1,122 +1,117 @@
 import { useState, useEffect, useRef } from 'react';
-import { ParsedVariant } from '../../lib/parser';
-import { GenomeBuild } from '../../utils/genomeBuild';
 import { BatchItem } from '../../lib/types';
 import { EnrichmentData, clearEnrichmentCache } from '../../hooks/useVariantEnrichment';
+import { STORAGE_KEYS, forgetSavedActiveInput, migrateLegacyChromeStorage } from '../../lib/storageKeys';
 
 interface UseSidepanelStateSyncProps {
   activeInput: string;
   setActiveInput: (val: string) => void;
-  parsed: ParsedVariant;
   enrichment: EnrichmentData | null;
-  liveEnrichmentEnabled: boolean;
-  genomeBuild: GenomeBuild;
   batchQueue: BatchItem[];
   upsertItem: (input: string, patch: Partial<BatchItem>) => void;
+}
+
+function hasChromeLocalStorage(): boolean {
+  return typeof chrome !== 'undefined' && !!chrome.storage?.local;
+}
+
+function isClearOnCloseEnabled(): boolean {
+  return localStorage.getItem(STORAGE_KEYS.clearOnClose) === 'true';
+}
+
+/** Deletes saved patient data when "Clear data on close" is switched on. */
+function clearSavedDataIfEnabled(): void {
+  if (!isClearOnCloseEnabled()) return;
+  localStorage.removeItem(STORAGE_KEYS.worklist);
+  localStorage.removeItem(STORAGE_KEYS.history);
+  void forgetSavedActiveInput();
+  void clearEnrichmentCache();
 }
 
 export function useSidepanelStateSync({
   activeInput,
   setActiveInput,
-  parsed,
   enrichment,
-  liveEnrichmentEnabled,
-  genomeBuild,
   batchQueue,
   upsertItem,
 }: UseSidepanelStateSyncProps) {
   const [isStorageLoaded, setIsStorageLoaded] = useState(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 1. Initial storage load
+  // 1. Restore the last active variant. The migration first moves a value
+  //    saved under the old key name, so it is not lost after an update.
+  //    With "Clear data on close" on, nothing is restored: Chrome may close the
+  //    page before the async removals on pagehide finish, so leftovers are
+  //    deleted here instead.
   useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get('variantstream_active_input').then((data) => {
-        if (typeof data.variantstream_active_input === 'string') {
-          setActiveInput(data.variantstream_active_input);
-        }
-        setIsStorageLoaded(true);
-      }).catch((err) => {
-        console.warn('[VariantHandler] Failed to load active variant from chrome storage:', err);
-        setIsStorageLoaded(true);
-      });
-    } else {
+    if (!hasChromeLocalStorage()) {
       setIsStorageLoaded(true);
+      return;
     }
+    if (isClearOnCloseEnabled()) {
+      void migrateLegacyChromeStorage()
+        .then(() => Promise.all([forgetSavedActiveInput(), clearEnrichmentCache()]))
+        .finally(() => setIsStorageLoaded(true));
+      return;
+    }
+    migrateLegacyChromeStorage()
+      .then(() => chrome.storage.local.get(STORAGE_KEYS.activeInput))
+      .then((data) => {
+        const saved = data[STORAGE_KEYS.activeInput];
+        if (typeof saved === 'string') setActiveInput(saved);
+      })
+      .catch((err) => {
+        console.warn('[VariantHandler] Failed to load active variant from chrome storage:', err);
+      })
+      .finally(() => setIsStorageLoaded(true));
   }, [setActiveInput]);
 
-  // 2. MV3 Port connection and panel presence
+  // 2. Keep a port open to the background worker. When the last panel's port
+  //    closes, the worker aborts its in-flight annotation requests.
   useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.runtime) {
-      let port: chrome.runtime.Port | null = null;
-      let isMounted = true;
+    if (typeof chrome === 'undefined' || !chrome.runtime) return;
+    let port: chrome.runtime.Port | null = null;
+    let isMounted = true;
 
-      const connect = () => {
-        if (!isMounted) return;
+    const connect = () => {
+      if (!isMounted) return;
+      try {
+        port = chrome.runtime.connect({ name: 'variant-handler-panel' });
+        port.onDisconnect.addListener(() => {
+          port = null;
+          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = setTimeout(() => {
+            if (isMounted && chrome.runtime && chrome.runtime.id) {
+              connect();
+            }
+          }, 1000);
+        });
+      } catch (err) {
+        console.warn('[VariantHandler] Reconnection failed:', err);
+      }
+    };
+
+    connect();
+
+    return () => {
+      isMounted = false;
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (port) {
         try {
-          port = chrome.runtime.connect({ name: 'variant-handler-panel' });
-          chrome.storage.local.set({ variantHandlerPanelOpen: true }).catch(() => {});
-
-          port.onDisconnect.addListener(() => {
-            port = null;
-            chrome.storage.local.set({ variantHandlerPanelOpen: false }).catch(() => {});
-            if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-            reconnectTimerRef.current = setTimeout(() => {
-              if (isMounted && chrome.runtime && chrome.runtime.id) {
-                connect();
-              }
-            }, 1000);
-          });
-        } catch (err) {
-          console.warn('[VariantHandler] Reconnection failed:', err);
-        }
-      };
-
-      connect();
-
-      return () => {
-        isMounted = false;
-        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-        if (port) {
-          try {
-            port.disconnect();
-          } catch {}
-        }
-        chrome.storage.local.set({ variantHandlerPanelOpen: false }).catch(() => {});
-      };
-    }
+          port.disconnect();
+        } catch {}
+      }
+    };
   }, []);
 
-  // 3. Sync state to chrome.storage.local
+  // 3. Save the active variant so the panel can restore it when reopened.
+  //    Skipped with "Clear data on close" on: it would be deleted anyway.
   useEffect(() => {
-    if (!isStorageLoaded) return;
-    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({
-        variantstream_active_input: activeInput,
-        variantstream_active_gene: enrichment?.geneSymbol ?? parsed.geneSymbol ?? null,
-        variantstream_active_protein: enrichment?.proteinChange ?? parsed.proteinChange ?? null,
-        variantstream_resolved_hgvsg: enrichment?.hgvsg ?? null,
-        variantstream_resolved_transcript: enrichment?.transcript ?? null,
-        variantstream_resolved_coding_change: enrichment?.codingChange ?? null,
-        variantstream_live_enrichment_enabled: liveEnrichmentEnabled,
-        variantstream_genome_build: genomeBuild
-      }).catch((err) => {
-        console.warn('[VariantHandler] Failed to sync state to chrome storage:', err);
-      });
-    }
-  }, [
-    activeInput,
-    enrichment?.geneSymbol,
-    parsed.geneSymbol,
-    enrichment?.proteinChange,
-    parsed.proteinChange,
-    enrichment?.hgvsg,
-    enrichment?.transcript,
-    enrichment?.codingChange,
-    liveEnrichmentEnabled,
-    genomeBuild,
-    isStorageLoaded
-  ]);
+    if (!isStorageLoaded || !hasChromeLocalStorage() || isClearOnCloseEnabled()) return;
+    chrome.storage.local.set({ [STORAGE_KEYS.activeInput]: activeInput }).catch((err) => {
+      console.warn('[VariantHandler] Failed to save active variant to chrome storage:', err);
+    });
+  }, [activeInput, isStorageLoaded]);
 
   // 4. Enrichment snapshot to queue item
   useEffect(() => {
@@ -145,16 +140,11 @@ export function useSidepanelStateSync({
     });
   }, [batchQueue, enrichment, activeInput, upsertItem]);
 
-  // 5. Clear on unmount cleanup if toggle enabled
+  // 5. "Clear data on close". `pagehide` fires when the panel page closes;
+  //    React does not run effect clean-ups when a page is closed.
   useEffect(() => {
-    return () => {
-      const clearOnClose = localStorage.getItem('variantstream_clear_on_close') === 'true';
-      if (clearOnClose) {
-        localStorage.removeItem('variantstream_sidepanel_queue');
-        localStorage.removeItem('variantstream_sidepanel_history');
-        void clearEnrichmentCache();
-      }
-    };
+    window.addEventListener('pagehide', clearSavedDataIfEnabled);
+    return () => window.removeEventListener('pagehide', clearSavedDataIfEnabled);
   }, []);
 
   return { isStorageLoaded };

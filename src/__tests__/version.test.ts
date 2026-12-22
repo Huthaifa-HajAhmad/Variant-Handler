@@ -13,7 +13,7 @@ describe('Version Configuration & Release Synchronization', () => {
   });
 
   it('WHATS_NEW_STORAGE_KEY includes current APP_VERSION suffix', () => {
-    expect(WHATS_NEW_STORAGE_KEY).toBe(`variantstream_whats_new_seen_v${APP_VERSION}`);
+    expect(WHATS_NEW_STORAGE_KEY).toBe(`variant_handler_whats_new_seen_v${APP_VERSION}`);
   });
 
   it('LATEST_RELEASE has matching version and non-empty highlights', () => {

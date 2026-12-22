@@ -7,11 +7,12 @@
 
 import { ParsedVariant, GenomeBuild } from '../parser';
 import { EnrichmentData } from './types';
+import { STORAGE_KEYS } from '../storageKeys';
 
-export const CACHE_STORAGE_KEY = 'variantstream_enrichment_cache_v11';
+export const CACHE_STORAGE_KEY = STORAGE_KEYS.enrichmentCache;
 export const CACHE_TTL_MS      = 24 * 60 * 60 * 1000; // 24 hours
 export const DEBOUNCE_MS       = 300;
-export const SESSION_CACHE_KEY = 'variantstream_enrichment_cache_v11';
+export const SESSION_CACHE_KEY = STORAGE_KEYS.enrichmentCache;
 
 export const CORE_CACHE_PROVIDERS = ['genebe', 'clinvar', 'gnomadV4', 'variantvalidator'] as const;
 
@@ -32,7 +33,7 @@ export function hasBlockingCacheStatus(
   return false;
 }
 
-export function isValidCacheEntry(queryKey: string, cached: EnrichmentData | undefined): cached is EnrichmentData {
+export function isValidCacheEntry(cached: EnrichmentData | undefined): cached is EnrichmentData {
   if (!cached) return false;
   const age = Date.now() - cached.fetchedAt;
   if (age >= CACHE_TTL_MS) return false;
@@ -74,9 +75,8 @@ export const cacheReady: Promise<void> = (async () => {
       if (raw) {
         const obj = JSON.parse(raw) as Record<string, EnrichmentData>;
         const now = Date.now();
-        const invalidationThreshold = Date.parse("2026-06-19T19:53:00Z");
         for (const [k, v] of Object.entries(obj)) {
-          if (v && typeof v.fetchedAt === 'number' && now - v.fetchedAt < CACHE_TTL_MS && v.fetchedAt > invalidationThreshold) {
+          if (v && typeof v.fetchedAt === 'number' && now - v.fetchedAt < CACHE_TTL_MS) {
             memoryCache.set(k, v);
           }
         }
@@ -156,7 +156,7 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Derives the MyVariant.info query key from a ParsedVariant.
+ * Derives the cache and request key for a ParsedVariant.
  *
  * Priority:
  *   1. HGVSg: chr{chrom}:g.{pos}{ref}>{alt}   (most specific)
@@ -197,13 +197,13 @@ export function deriveQueryKey(parsed: ParsedVariant, build: GenomeBuild): strin
   if (explicitTranscript) {
     if (parsed.codingChange) {
       // The `c.` notation itself is build-independent, but everything we derive
-      // from it (VEP genomic coordinates, gnomAD, ClinVar, ref-allele check) is
+      // from it (genomic coordinates, gnomAD, ClinVar, ref-allele check) is
       // assembly-specific. The build suffix is required so that toggling the
       // build changes the key, re-triggers the fetch and avoids stale cache hits.
       return `${explicitTranscript}:${parsed.codingChange}@${build}`;
     }
     if (parsed.proteinChange) {
-      // Protein changes require Ensembl VEP genomic coordinate mapping, which is build-dependent.
+      // Protein changes need genomic coordinate mapping, which is build-dependent.
       // Append build suffix to ensure we query the correct assembly.
       return `${explicitTranscript}:${parsed.proteinChange}@${build}`;
     }

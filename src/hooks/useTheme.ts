@@ -7,9 +7,10 @@
  */
 import { useState } from 'react';
 import { ColorTheme, THEMES } from '../lib/themes';
+import { STORAGE_KEYS } from '../lib/storageKeys';
 
-const STORAGE_KEY      = 'variantstream_theme_id';
-const LAST_DARK_KEY    = 'variantstream_last_dark_theme_id';
+const STORAGE_KEY      = STORAGE_KEYS.themeId;
+const LAST_DARK_KEY    = STORAGE_KEYS.lastDarkThemeId;
 const DEFAULT_THEME_ID = 'classic-slate';
 
 export function useTheme() {

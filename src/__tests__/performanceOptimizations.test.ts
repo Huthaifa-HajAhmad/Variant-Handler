@@ -82,7 +82,7 @@ describe('Performance & Bottleneck Optimizations', () => {
     expect(second).not.toBe(first);
     // Mutating returned object must not corrupt cached entry
     first.chromosome = '99';
-    first.diagnostics.push('mutated');
+    first.diagnostics?.push('mutated');
     const third = parseVariant('chr7:g.140753336A>T');
     expect(third.chromosome).toBe('7');
     expect(third.diagnostics).not.toContain('mutated');
@@ -93,29 +93,27 @@ describe('Performance & Bottleneck Optimizations', () => {
   });
 
   it('retains novel/intergenic variants in cache when enrichmentComplete is true and rejects empty entries across all query types', () => {
-    const genomicKey = 'chr7:g.10000000A>T@GRCh38';
     const novelEntry = {
       source: 'none' as const,
       fetchedAt: Date.now(),
       hgvsg: 'chr7:g.10000000A>T',
       enrichmentComplete: true,
     };
-    expect(isValidCacheEntry(genomicKey, novelEntry)).toBe(true);
+    expect(isValidCacheEntry(novelEntry)).toBe(true);
 
     const incompleteGenomic = {
       source: 'none' as const,
       fetchedAt: Date.now(),
       hgvsg: 'chr7:g.10000000A>T',
     };
-    expect(isValidCacheEntry(genomicKey, incompleteGenomic)).toBe(false);
+    expect(isValidCacheEntry(incompleteGenomic)).toBe(false);
 
     // Non-genomic (transcript/protein) empty query without complete flag must be rejected
-    const transcriptKey = 'NM_000059.3:c.68_69delAG@GRCh38';
     const emptyTranscript = {
       source: 'none' as const,
       fetchedAt: Date.now(),
     };
-    expect(isValidCacheEntry(transcriptKey, emptyTranscript)).toBe(false);
+    expect(isValidCacheEntry(emptyTranscript)).toBe(false);
 
     // Completed transcript query is accepted
     const completedTranscript = {
@@ -123,7 +121,7 @@ describe('Performance & Bottleneck Optimizations', () => {
       fetchedAt: Date.now(),
       enrichmentComplete: true,
     };
-    expect(isValidCacheEntry(transcriptKey, completedTranscript)).toBe(true);
+    expect(isValidCacheEntry(completedTranscript)).toBe(true);
   });
 
   it('resolves synchronous memoryCache hits immediately on effect without waiting for debounce', async () => {
@@ -939,7 +937,7 @@ describe('Performance & Bottleneck Optimizations', () => {
     savePersistentCache(memoryCache);
     window.dispatchEvent(new Event('pagehide'));
 
-    const stored = localStorage.getItem('variantstream_enrichment_cache_v11');
+    const stored = localStorage.getItem('variant_handler_enrichment_cache_v11');
     expect(stored).toContain('BRAF');
     await clearEnrichmentCache();
   });
@@ -1228,9 +1226,9 @@ describe('Performance & Bottleneck Optimizations', () => {
       // Optional-provider error entry IS cached & served by isValidCacheEntry
       const cached = memoryCache.get('chr19:g.14151082T>C@GRCh38');
       expect(cached).toBeDefined();
-      expect(isValidCacheEntry('chr19:g.14151082T>C@GRCh38', cached)).toBe(true);
+      expect(isValidCacheEntry(cached)).toBe(true);
       expect(
-        isValidCacheEntry('chr19:g.14151082T>C@GRCh38', {
+        isValidCacheEntry({
           ...cached!,
           providerStatus: { ...cached!.providerStatus, clinvar: 'pending' },
         }),

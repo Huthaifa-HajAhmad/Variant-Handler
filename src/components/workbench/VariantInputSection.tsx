@@ -1,4 +1,3 @@
-import React from 'react';
 import { ClipboardPaste, Search, Dna } from 'lucide-react';
 import { GenomeBuild } from '../../utils/genomeBuild';
 import { ColorTheme } from '../../lib/themes';

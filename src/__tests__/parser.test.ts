@@ -25,6 +25,7 @@ import { detectGenomeBuild, ucscDb, gnomadDataset, franklinHg } from '../utils/g
 import { formatOneLetterProtein } from '../lib/urlBuilders';
 import { isSafeUrl } from '../utils/sanitize';
 import { extractTrailingAnnotation } from '../lib/parsers/annotations';
+import { buildGenomicKey, toHgvsGenomic, formatGenomicKeyAsHgvs } from '../lib/parsers/formatters';
 
 // ── parseVariant — Genomic Coordinate Formats ─────────────────────────────────
 
@@ -682,6 +683,52 @@ describe('normaliseAlleles', () => {
   });
 });
 
+// ── Internal genomic key vs. HGVS-compliant notation ─────────────────────────
+
+describe('buildGenomicKey — internal VCF-allele key shared by GeneBe and VariantValidator', () => {
+  it('formats a single-base substitution at one position', () => {
+    expect(buildGenomicKey('7', 140753336, 'A', 'T')).toBe('chr7:g.140753336A>T');
+  });
+
+  it('keeps both VCF alleles and spans the whole reference allele', () => {
+    expect(buildGenomicKey('13', 32340300, 'GT', 'G')).toBe('chr13:g.32340300_32340301GT>G');
+  });
+
+  it('adds exactly one "chr" prefix whether or not the input already has one', () => {
+    expect(buildGenomicKey('chrX', 100, 'C', 'G')).toBe('chrX:g.100C>G');
+    expect(buildGenomicKey('CHR1', 5, 'A', 'C')).toBe('chr1:g.5A>C');
+  });
+});
+
+describe('toHgvsGenomic — HGVS nomenclature from VCF-style alleles', () => {
+  it.each([
+    ['substitution', 140753336, 'A', 'T', 'chr7:g.140753336A>T'],
+    ['one-base deletion after the anchor base', 32340300, 'GT', 'G', 'chr7:g.32340301del'],
+    ['multi-base deletion', 117559590, 'CTT', 'C', 'chr7:g.117559591_117559592del'],
+    ['insertion between two bases', 100, 'A', 'AT', 'chr7:g.100_101insT'],
+    ['duplication of the anchor base', 100, 'A', 'AA', 'chr7:g.100dup'],
+    ['duplication of several anchor bases', 100, 'CAG', 'CAGAG', 'chr7:g.101_102dup'],
+    ['deletion-insertion of equal length', 100, 'AC', 'GT', 'chr7:g.100_101delinsGT'],
+    ['deletion-insertion after an anchor base', 100, 'AT', 'AGC', 'chr7:g.101delinsGC'],
+    ['multi-base no change covers the whole range', 100, 'AT', 'AT', 'chr7:g.100_101='],
+    ['insertion before the first base has no left flank, so it is a delins', 1, 'T', 'AT', 'chr7:g.1delinsAT'],
+  ])('%s', (_label, pos, ref, alt, expected) => {
+    expect(toHgvsGenomic('chr7', pos as number, ref as string, alt as string)).toBe(expected);
+  });
+});
+
+describe('formatGenomicKeyAsHgvs — display and copy value for a resolved variant', () => {
+  it('rewrites a multi-base VCF-allele key as HGVS', () => {
+    expect(formatGenomicKeyAsHgvs('chr13:g.32340300_32340301GT>G')).toBe('chr13:g.32340301del');
+  });
+
+  it('leaves keys that are already valid HGVS unchanged', () => {
+    expect(formatGenomicKeyAsHgvs('chr7:g.140753336A>T')).toBe('chr7:g.140753336A>T');
+    expect(formatGenomicKeyAsHgvs('chr16:g.5145601_5151200del')).toBe('chr16:g.5145601_5151200del');
+    expect(formatGenomicKeyAsHgvs('NC_000007.14:g.140753336A>T')).toBe('NC_000007.14:g.140753336A>T');
+  });
+});
+
 // ── computeEndPos ─────────────────────────────────────────────────────────────
 
 describe('computeEndPos — UCSC indel range', () => {
@@ -1177,6 +1224,12 @@ describe('oncokbBuilder — URL construction', () => {
     const r = parseVariant('chr7:140453136A>T');
     expect(buildPlatformUrl(r, oncokb))
       .toBe('https://www.oncokb.org/hgvsg/7:g.140453136A>T?refGenome=GRCh38');
+  });
+
+  it('sends HGVS deletion notation, not VCF alleles, for multi-base coordinate input', () => {
+    const r = parseVariant('chr7:g.117559590CTT>C');
+    expect(buildPlatformUrl(r, oncokb))
+      .toBe('https://www.oncokb.org/hgvsg/7:g.117559591_117559592del?refGenome=GRCh38');
   });
 
   it('uses the HGVSg route for structural deletions', () => {

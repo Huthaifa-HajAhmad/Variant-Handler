@@ -1,4 +1,3 @@
-import React from 'react';
 import { Zap, Sparkles, Crosshair, FileInput, Info } from 'lucide-react';
 import { hostIs, isMobiDetailsHost } from '../../utils/hostMatch';
 import { ParsedVariant } from '../../lib/parser';

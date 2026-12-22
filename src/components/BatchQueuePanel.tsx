@@ -83,7 +83,6 @@ export default function BatchQueuePanel({
       id: `item_${Date.now()}`,
       input: val,
       gene: inferGeneLabel(val, parsed),
-      note: '',
     });
     setSingleAddInput('');
     triggerAlert('Variant added to queue!');
@@ -125,7 +124,6 @@ export default function BatchQueuePanel({
           id: `item_${Date.now()}_${added}`,
           input: line,
           gene: inferGeneLabel(line, parsed),
-          note: '',
         });
         added++;
       });

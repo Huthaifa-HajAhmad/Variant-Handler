@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { X, ArrowRight, Sparkles, RefreshCw, ExternalLink, AlertCircle, CheckCircle2, XCircle } from 'lucide-react';
 import { ColorTheme } from '../lib/themes';
 import { GenomeBuild } from '../lib/parser';

@@ -1,4 +1,3 @@
-import React from 'react';
 import { Moon, Sun, Settings, Sparkles } from 'lucide-react';
 import { ColorTheme } from '../lib/themes';
 import { APP_VERSION } from '../lib/version';

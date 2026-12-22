@@ -50,7 +50,7 @@ export default function PlatformLaunchpad({
   // Launch all active platforms. If in extension context, open them synchronously
   // to avoid popup blocking. In web context, fallback to a timed delay.
   const handleLaunchAll = () => {
-    if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.create) {
+    if (typeof chrome !== 'undefined' && typeof chrome.tabs?.create === 'function') {
       activePlatforms.forEach((item) => {
         handleLaunchPlatform(item.platform);
       });

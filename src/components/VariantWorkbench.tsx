@@ -4,9 +4,10 @@
  * Primary interactive workbench view for coordinate breakdown, live variant annotation,
  * population frequencies, in-silico predictor evaluation, and active tab automation.
  */
-import React from 'react';
 import { Layers } from 'lucide-react';
 import { ParsedVariant, parseGenomicHgvs } from '../lib/parser';
+import { formatGenomicKeyAsHgvs, toHgvsGenomic } from '../lib/parsers/formatters';
+import { isConcreteBase } from '../lib/platforms';
 import { GenomeBuild } from '../utils/genomeBuild';
 import { ColorTheme } from '../lib/themes';
 import { EnrichmentData } from '../lib/enrichment/types';
@@ -127,7 +128,13 @@ export default function VariantWorkbench({
   const proteinChange = enrichment?.proteinChange || parsed.proteinChange;
   const isProteinLiveResolved = !!(enrichment?.proteinChange && !parsed.proteinChange);
 
-  const genomicValue = enrichment?.hgvsg || (chromosome && position && ref && alt ? `chr${chromosome}:g.${position}${ref}>${alt}` : '');
+  const genomicValue = enrichment?.hgvsg
+    ? formatGenomicKeyAsHgvs(enrichment.hgvsg)
+    : chromosome && position && isConcreteBase(ref) && isConcreteBase(alt)
+      ? toHgvsGenomic(`chr${chromosome}`, parseInt(position, 10), ref!, alt!)
+      : chromosome && position && ref && alt
+        ? `chr${chromosome}:g.${position}${ref}>${alt}`
+        : '';
   const codingValue = codingChange && transcript ? `${transcript}:${codingChange}` : '';
   const proteinValue = proteinChange ?? '';
   const isSplicingOrIntronic = codingChange ? /c\.\d+([+-]\d+)/.test(codingChange) : false;

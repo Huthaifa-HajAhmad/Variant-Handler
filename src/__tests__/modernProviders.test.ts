@@ -444,7 +444,6 @@ describe('dbNSFP client, UCSC CADD v1.7 & Per-User Provider Config', () => {
         ncbiApiKey: 'ncbi-key-999',
       });
       expect(setMock).not.toHaveBeenCalled();
-      expect(removeMock).toHaveBeenCalled();
 
       const loaded = loadProviderConfig();
       expect(loaded.dbnsfpCustomUrl).toBe(''); // Unsafe URL stripped

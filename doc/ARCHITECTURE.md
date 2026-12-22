@@ -1,6 +1,6 @@
 # Architecture & Design Reference
 
-> **Status:** Current as of `v1.2.0`. Last updated after the Ensembl VEP integration, transcript discrepancy warnings, and NCBI ALFA/gnomAD v4 frequency resolver integrations.
+> **Status:** Current as of `v2.8.0`.
 
 This document explains the system design of Variant Handler — why things are structured the way they are, and the key patterns used to keep the codebase safe and maintainable.
 
@@ -10,7 +10,7 @@ This document explains the system design of Variant Handler — why things are s
 
 ## 1. Extension Topology
 
-Variant Handler is a **Chrome Manifest V3** extension. MV3 has three distinct execution contexts that communicate via `chrome.storage.local` rather than direct function calls:
+Variant Handler is a **Chrome Manifest V3** extension. MV3 has three separate execution contexts. They cannot call each other's functions, so they exchange **messages** (`chrome.tabs.sendMessage` / `chrome.runtime.sendMessage`):
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
@@ -24,12 +24,10 @@ Variant Handler is a **Chrome Manifest V3** extension. MV3 has three distinct ex
 │  │  chrome-extension:// │     │  chrome.action.onClicked   │  │
 │  │  /index.html         │     │  Opens sidePanel on click  │  │
 │  └──────────┬───────────┘     └────────────────────────────┘  │
-│             │  chrome.storage.local                           │
-│             │  ┌──────────────────────────────────────────┐  │
-│             └──►  variantstream_active_input (string)      │  │
-│                │  variantHandlerPanelOpen    (boolean)     │  │
-│                └──────────────┬───────────────────────────┘  │
-│                               │                               │
+│             │  chrome.tabs.sendMessage                        │
+│             │  AUTOFILL_VARIANT / AUTOFILL_GENE / FIND_VARIANT │
+│             │  (replies + AUTOFILL_PROGRESS come back)        │
+│             │                                                 │
 │  ┌────────────────────────────▼──────────────────────────┐   │
 │  │  Content Script (content/index.ts)                     │   │
 │  │                                                        │   │
@@ -38,12 +36,24 @@ Variant Handler is a **Chrome Manifest V3** extension. MV3 has three distinct ex
 │  │                                                        │   │
 │  │  • Finds the site's primary search <input>             │   │
 │  │  • Injects an "Autofill Variant" button                │   │
-│  │  • On click: reads storage, reformats, injects         │   │
+│  │  • On message: reformats the value and fills the input │   │
 │  └────────────────────────────────────────────────────────┘   │
 └───────────────────────────────────────────────────────────────┘
 ```
 
-**Key constraint:** The side panel and content script cannot call each other's functions directly. All communication is asynchronous through `chrome.storage`. The content script reacts to storage changes via `chrome.storage.onChanged`.
+**Key constraint:** The side panel and content script cannot call each other's functions directly. All communication is asynchronous messaging: the side panel sends the formatted value and genome build with each request, so the content script never reads storage.
+
+### Stored data
+
+Every storage key is declared in `src/lib/storageKeys.ts` and starts with `variant_handler_`.
+
+| Where | Keys | Purpose |
+|-------|------|---------|
+| `localStorage` | worklist, history, history cap, theme, last dark theme, genome build, live-enrichment toggle, clear-on-close toggle, provider config, What's New seen flag | Side panel preferences and lists |
+| `chrome.storage.local` | `variant_handler_active_input` | Restores the last variant when the panel reopens |
+| `chrome.storage.session` | `variant_handler_enrichment_cache_v11` | Enrichment results; cleared when the browser closes |
+
+Releases before v2.8.0 used the `variantstream_` prefix. On start-up, `migrateLegacyLocalStorage()` and `migrateLegacyChromeStorage()` move old values to the new names (a value already saved under the new name wins) and delete keys nothing reads any more. "Clear data on close" runs on the window `pagehide` event, because React clean-up code does not run when the panel is closed.
 
 ---
 
@@ -57,24 +67,22 @@ The side panel is a standard React 19 SPA mounted at `src/sidepanel/index.tsx`. 
 sidepanel/index.tsx
 │
 ├── useTheme()                  ← localStorage: theme ID
-│     └── activeTheme, themeId, selectTheme, toggleTheme
-│
-├── useBatchQueue(DEFAULT_BATCH)  ← localStorage: queue array
-│     └── batchQueue, addItem, removeItem, upsertItem
-│
-├── useHistory()                ← localStorage: history array
-│     └── history, addToHistory, clearHistory
-│
-├── useKeyboardShortcuts(...)   ← window keydown (registered once via ref)
+├── useBatchQueue()             ← localStorage: worklist array
+├── useHistory()                ← localStorage: history array + cap
+├── useSidepanelPreferences()   ← localStorage: genome build, live enrichment,
+│                                  clear-on-close, What's New badge
+├── useAlert()                  ← notice banner text + timed fade-out
+├── useVariantEnrichment()      ← live lookups (pipeline in src/lib/enrichment/pipeline/)
+├── useSidepanelStateSync()     ← chrome.storage: restore/save active input,
+│                                  clear-on-close via pagehide
+├── useActiveTabIntegration()   ← messages to the content script
+├── usePlatformLinks()          ← platform URLs + launch handler
+├── useKeyboardShortcuts()      ← window keydown (registered once via ref)
 │
 ├── activeInput (useState)      ← controlled by VariantWorkbench input
-├── parsed (useMemo)            ← parseVariant(activeInput), recalculated on input change
-├── platformUrls (useMemo)      ← buildPlatformUrl per platform, recalculated on parsed change
+├── parsed (useMemo)            ← parseVariant(activeInput)
 │
-├── classification (useState)   ← synced from batchQueue on activeInput change
-├── microNote (useState)        ← synced from batchQueue on activeInput change
-│
-└── isSettingsOpen (useState)
+└── Tabs: VariantWorkbench · LaunchpadTab · WorklistTab · ToolsTab (+ SettingsModal)
 ```
 
 ### Performance-Critical Paths
@@ -82,16 +90,18 @@ sidepanel/index.tsx
 | Hot Path | Cost | Mitigation |
 |----------|------|-----------|
 | `parseVariant(activeInput)` | O(regexes × input length) | `useMemo([activeInput])` + 512-entry LRU (`parseVariantCache`) with cloned outputs |
-| `buildPlatformUrl` × 16 | O(16 × template/builder ops) | `useMemo([parsed, genomeBuild, enrichment])` — ~15 µs total recompute |
+| `buildPlatformUrl` × 19 | O(19 × template/builder ops) | `useMemo([parsed, genomeBuild, enrichment])` — ~15 µs total recompute |
 | `parsedHistoryItems` (map over history) | O(n × parseVariant cost) | `useMemo([history])` backed by cached `parseVariant` |
 | `parseVariant` itself | 5 anchored regexes + single gene regex | Compiled once at module load; 1,000-char cap + whitespace pre-collapse |
-| `useVariantEnrichment` cold lookup | Multi-provider HTTPS waterfall | `t = 0` concurrent provider DAG, native MyVariant `?assembly=hg38\|hg19` (no blocking Ensembl `/map` hop), single-hop ClinVar `[CHR] AND [CHRPOS]`, progressive per-cell streaming, background `ABORT_VARIANT_ENRICHMENT` cancellation, and thin ALFA IPC projection (`projectEnrichmentPayload`) |
+| `useVariantEnrichment` cold lookup | Multi-provider HTTPS requests | Providers run concurrently after coordinate resolution, one shared in-flight lookup per query, per-host 429 backoff, progressive per-cell streaming, background `ABORT_VARIANT_ENRICHMENT` cancellation, and trimmed IPC payloads (`projectEnrichmentPayload`) |
 | Content script `FIND_VARIANT` | Large portal table DOM scan | Single-pass `TreeWalker(NodeFilter.SHOW_TEXT)` in `src/content/highlight.ts` (`findMatchingVariantElement`) with compact `<td>` fallback |
 
-### Live Enrichment Concurrency & Authority Rules (`src/hooks/useVariantEnrichment.ts`)
+### Live Enrichment Concurrency & Authority Rules (`src/lib/enrichment/pipeline/`)
 
-1. **Zero-block `t = 0` DAG:** Genomic SNVs dispatch UCSC reference validation, MyVariant (`?assembly=hg38|hg19`), Ensembl VEP region, UCSC gnomAD v4.1 (GRCh38 only), and ClinVar Direct concurrently; `rsID` inputs query `/v1/query?q=dbsnp.rsid:...` directly (with `@build`-scoped cache keys) in parallel with ClinVar; transcript/gene inputs run ClinVar Direct in parallel with Step 0 Ensembl VEP HGVS resolution. NCBI ALFA fires idempotently the moment both `rsId` and concrete `altAllele` exist.
-2. **Commutative Authority Merge & Build Validation:** Concurrent completions never clobber higher-authority data regardless of arrival order: `ClinVar Direct > MyVariant` for clinical significance/review (even when live ClinVar is unclassified), and `Ensembl VEP MANE > MyVariant` for canonical transcript/protein impact. ClinVar genomic queries scope with `[CHRPOS38]` / `[CHRPOS37]` and post-validate `variation_loc` assembly/chromosome/start/stop.
+`useVariantEnrichment` is a thin React hook: it serves cached results, shares one in-flight lookup between hook instances (`useSharedLookups`), and calls `runEnrichmentPipeline`. The pipeline resolves coordinates first (`resolveCoordinates.ts`), then starts the provider tasks (`annotationTasks.ts`, `frequencyTasks.ts`, `clinvarTask.ts`), merges results (`mergers.ts`) and retries rate-limited calls (`fetchClient.ts`).
+
+1. **Coordinates first, then everything at once:** Step 0 turns rsID, transcript (`c.`) and gene inputs into genomic coordinates (VariantValidator dual-assembly mapping, GeneBe `/v2/convert`, dbNSFP, with sequence-checked liftover for GRCh37). The provider tasks then start together: UCSC reference check, GeneBe, VariantValidator, ProtVar, UCSC gnomAD v4.1 + CADD v1.7, All of Us, dbNSFP and ClinVar E-utilities. ClinVar starts its first query at once, without waiting for Step 0.
+2. **Order-independent merging:** Results never overwrite higher-authority data, whatever order they arrive in. ClinVar direct beats ClinVar-via-GeneBe for significance and review status. Transcripts follow the MANE ladder (`MANE Select > MANE Plus Clinical > Canonical / RefSeq Select > Alternative`, see `transcriptLadder.ts`), and the `{transcript, c., p.}` trio comes from one source (`VariantValidator > GeneBe > ProtVar`). ClinVar genomic queries are scoped to the selected build and checked against the returned location.
 3. **Per-Provider Status & Cache Integrity:** Each provider tracks `pending | ok | skipped | error`. Failed providers render explicit `"Unavailable"` / `"Unavailable — refresh to retry"` notices instead of `"Not found"` (preventing false ACMG PM2 rarity assumptions) and withhold `enrichmentComplete` caching.
 4. **Progressive Streaming & Cancellation:** `LiveEnrichmentDetailsCard` and `InSilicoPredictorsCard` render resolved fields as soon as the first provider arrives while showing accessible per-cell loading pulses. Aborting an in-flight lookup (or 429-retry stragglers) forwards `ABORT_VARIANT_ENRICHMENT` with a collision-free UUID `requestId`; the background worker also enforces a 20 s upstream timeout and aborts remaining fetches when the last sidepanel port disconnects.
 
@@ -124,8 +134,8 @@ parseVariant(input: string): ParsedVariant
 └── Stage 4: Gene-symbol backfill (GENE_TO_DEFAULT_TRANSCRIPT)
     → Gene-prefixed inputs (PAH:c.1222C>T) get a default transcript
     → R1: the static canonical hotspot DB was removed; genomic coordinates for
-       transcript-only inputs are resolved at runtime by the enrichment layer
-       (ClinVar E-utilities direct + Ensembl VEP), not by a lookup table
+       transcript-only inputs are resolved at runtime by the live lookup
+       pipeline (VariantValidator, GeneBe, dbNSFP, ClinVar), not by a lookup table
 ```
 
 ### 3.2 Chromosome Regex Design
@@ -181,7 +191,7 @@ escapeHtml()  ← applied to ALL user-derived strings before HTML embedding
 HTML Blob (XLS / PPT export)
 ```
 
-React's JSX handles all UI rendering — it escapes by default. `escapeHtml` is only needed for the explicitly generated HTML blobs in `exporters.ts`.
+React's JSX handles all UI rendering — it escapes by default. `escapeHtml` is only needed for the explicitly generated HTML blobs in `src/utils/exporters/`.
 
 ### 4.2 Malformed-Storage Guard
 
@@ -197,7 +207,7 @@ function parseBatchItem(value: unknown): BatchItem | null {
     id:    obj.id,
     input: obj.input,
     gene:  typeof obj.gene === 'string' ? obj.gene : 'GENE',
-    note:  typeof obj.note === 'string' ? obj.note : '',
+    enrichmentSnapshot, // kept only if its shape is valid and snapshotAt is a real date
   };
 }
 ```
@@ -232,7 +242,7 @@ Array.isArray() guard
     │
     ▼
 parseBatchItem() per element  ← validates: id (string), input (string),
-    │                             coerces: gene, note (string defaults)
+    │                             coerces: gene (string default), enrichmentSnapshot
     ▼
 React state
 ```
@@ -267,22 +277,9 @@ useEffect(() => {
 }, []);
 ```
 
-### 5.2 Intentional Stale Closure — activeInput ↔ batchQueue Sync
+### 5.2 useBatchQueue — Upsert Pattern
 
-```typescript
-useEffect(() => {
-  const match = batchQueue.find(item => item.input.trim() === activeInput.trim());
-  setMicroNote(match?.note ?? '');
-}, [activeInput]); // batchQueue intentionally omitted
-```
-
-This effect is a **one-way sync**: when the user selects a different variant, we load its saved note. If we included `batchQueue`, the note field would reset every time the user types in the note textarea — creating an infinite feedback loop.
-
-The trade-off: if the queue is updated programmatically while `activeInput` stays the same, the note won't auto-refresh. This is the intended UX — in-flight edits are not clobbered.
-
-### 5.3 useBatchQueue — Upsert Pattern
-
-Rather than separate `handleSaveMicroNote` and `handleUpdateClassification` functions, all queue writes go through `upsertItem(input, fields)`:
+All queue writes go through `upsertItem(input, fields)`. The side panel uses it to save the live lookup snapshot onto the matching queue item:
 
 - If an item with matching `input` exists → merge the new fields
 - If not → create a new item with safe defaults
@@ -311,10 +308,9 @@ dist/
 │   ├── main.js          (React side panel bundle)
 │   ├── content.js       (content script, plain ESM)
 │   ├── background.js    (service worker, plain ESM)
-│   ├── icon16.png       (to be added)
-│   ├── icon32.png       (to be added)
-│   ├── icon48.png       (to be added)
-│   └── icon128.png      (to be added)
+│   ├── icon16.png
+│   ├── icon48.png
+│   └── icon128.png
 └── [CSS assets]
 ```
 
@@ -324,7 +320,7 @@ dist/
 
 ## 7. Testing Strategy
 
-All tests live in `src/__tests__/parser.test.ts` and run with Vitest.
+Unit and component tests live in `src/__tests__/` and run with Vitest; end-to-end tests live in `e2e/` and run with Playwright.
 
 ### Test Categories
 
@@ -355,11 +351,8 @@ npm run bench         # Deterministic runtime & critical-path micro-benchmark
 
 | Item | Notes |
 |------|-------|
-| GRCh37 support | Implemented: build selector + Ensembl liftover during enrichment + ClinVar direct both-build coords + bounds validator (R5). |
-| HGVS normalisation | Left-alignment when Live Enrichment ON (Ensembl VEP `hgvsg`); trim-only when OFF. See LIMITATIONS §2.1. |
-| Exporter unit tests | `exporters.ts` HTML blob generation still lacks JSDOM-based coverage. |
-| Live variant lookup | Implemented (R2): layered MyVariant → ClinVar E-utilities direct → Ensembl VEP. The static canonical DB was removed (R1). |
-| Icon assets | `manifest.json` references `assets/icon{16,32,48,128}.png` — these need to be created and added to `public/assets/`. |
+| GRCh37 support | Implemented: build selector + VariantValidator dual-assembly mapping and sequence-checked GeneBe liftover + ClinVar both-build coords + bounds validator (R5). |
+| HGVS normalisation | Provider-normalised `hgvsg` (VariantValidator / GeneBe) when Live Enrichment ON; trim-only when OFF. See LIMITATIONS §2.1. |
+| Live variant lookup | Implemented: see the pipeline rules above. The static canonical DB was removed (R1). |
 | GDPR / export mode | The `diagnostics` array in `ParsedVariant` includes the raw input verbatim. Exported files therefore contain a full audit trail of the user's input. For sensitive clinical data, a "sanitised export mode" that strips diagnostics should be added. |
-| Exporter unit tests | HTML blob generation in `exporters.ts` is not unit tested (MEDIUM-13 in audit). |
-| Settings presets UI | `CLINICAL_PRESETS` in `portals.ts` define three optional portals but the Settings modal does not yet expose toggles for them. |
+| Optional portals | PanelApp and DECIPHER presets were removed in v2.8.0 because no UI used them. Add them to `INITIAL_PLATFORMS` when a portal toggle exists. |

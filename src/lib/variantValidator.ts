@@ -8,6 +8,7 @@
 
 import { GenomeBuild } from './parser';
 import { PerformFetch, TranscriptLabel } from './enrichment/types';
+import { buildGenomicKey } from './parsers/formatters';
 
 export interface VariantValidatorResult {
   hgvsg?: string;
@@ -30,13 +31,6 @@ function unwrapProteinParens(hgvsp: string): string {
   return hgvsp.replace(/^p\.\(([^)]+)\)$/i, 'p.$1');
 }
 
-function buildCanonicalHgvsG(chrom: string, pos: number, ref: string, alt: string): string {
-  const cleanChr = chrom.replace(/^chr/i, '');
-  if (ref.length > 1) {
-    return `chr${cleanChr}:g.${pos}_${pos + ref.length - 1}${ref}>${alt}`;
-  }
-  return `chr${cleanChr}:g.${pos}${ref}>${alt}`;
-}
 
 /** Classifies VariantValidator `annotations` flags along the MANE/Canonical transcript ladder. */
 function classifyVvAnnotations(
@@ -123,7 +117,7 @@ export function parseVariantValidatorResponse(
         result.pos = String(posNum);
         result.ref = ref;
         result.alt = alt;
-        result.hgvsg = buildCanonicalHgvsG(chr, posNum, ref, alt);
+        result.hgvsg = buildGenomicKey(chr, posNum, ref, alt);
       }
     }
 

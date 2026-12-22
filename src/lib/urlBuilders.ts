@@ -1,4 +1,5 @@
-import { ParsedVariant, parseVariant, computeEndPos, getFormattedVariant } from './parser';
+import { ParsedVariant, computeEndPos, getFormattedVariant } from './parser';
+import { toHgvsGenomic } from './parsers/formatters';
 import { PlatformAdapter, getMissingDataReason, hasRealAllele, isConcreteBase, mergeResolvedGenomic } from './platforms';
 import { GenomeBuild, DEFAULT_BUILD, ucscDb, gnomadDataset, spliceAiAssembly, franklinHg, hgBuild } from '../utils/genomeBuild';
 import { normaliseAlleles } from '../utils/normalize';
@@ -352,7 +353,7 @@ function toOncokbHgvsg(parsed: ParsedVariant): string | null {
   if (!chromosome || !position) return null;
 
   if (isConcreteBase(ref) && isConcreteBase(alt)) {
-    return `${chromosome}:g.${position}${ref}>${alt}`;
+    return toHgvsGenomic(chromosome, parseInt(position, 10), ref!, alt!);
   }
   // Structural shorthand is only usable with an explicit range (e.g.
   // `16:g.5145601_5151200del`); a position-only input cannot form valid HGVSg.

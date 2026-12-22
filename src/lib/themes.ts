@@ -15,7 +15,7 @@ export interface ColorTheme {
   inputBg: string;
   cardBg: string;
   iconColor: string;
-  isLight?: boolean;
+  isLight: boolean;
 }
 
 export const THEMES: ColorTheme[] = [

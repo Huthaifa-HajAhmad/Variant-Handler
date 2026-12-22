@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { hostIs, hostMatchesAny } from '../utils/hostMatch';
+import { hostIs } from '../utils/hostMatch';
 import { INITIAL_PLATFORMS, findPlatformForUrl } from '../lib/platforms';
-import { CLINICAL_PRESETS } from '../lib/portals';
 import { buildPlatformUrl, parseVariant } from '../lib/parser';
 
 describe('hostIs helper', () => {
@@ -43,7 +42,7 @@ describe('hostIs helper', () => {
   });
 });
 
-describe('INITIAL_PLATFORMS & CLINICAL_PRESETS destination host matching', () => {
+describe('INITIAL_PLATFORMS destination host matching', () => {
   const dummyVariant = parseVariant('chr7:g.140753336A>T');
   const dummyEnrichment = {
     geneSymbol: 'BRAF',
@@ -94,12 +93,6 @@ describe('INITIAL_PLATFORMS & CLINICAL_PRESETS destination host matching', () =>
       }
     }
     expect(checkedCount).toBeGreaterThanOrEqual(15);
-  });
-
-  it('ensures every CLINICAL_PRESET domain has no path suffix', () => {
-    for (const preset of CLINICAL_PRESETS) {
-      expect(preset.domain).not.toContain('/');
-    }
   });
 
   it('disambiguates shared-domain tabs using findPlatformForUrl', () => {

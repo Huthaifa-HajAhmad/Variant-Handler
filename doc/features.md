@@ -1,6 +1,6 @@
 # Feature Reference & Integration Guide
 
-> **Status:** Current as of `v1.8.0` — reflects all post-audit fixes (N1–N9) and the scope/variant-class documentation pass.
+> **Status:** Current as of `v2.8.0`.
 >
 > For architecture internals, see [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 > For setup instructions, see the main [`README.md`](../README.md).
@@ -88,13 +88,13 @@ Only trailing parentheses containing report keywords (`VAF`, `AF`, `VF`, `MAF`, 
 
 ### 1.2 Live Coordinate Resolution (R1/R2 — no static hotspot table)
 
-The parser is strictly notation-based. A static canonical hotspot database (formerly 8 entries) was removed because it was inconsistent with the parsing mission, couldn't be version-verified against gnomAD, and caused a coordinate bug. Genomic coordinates for transcript-only inputs are now resolved at runtime by a **layered enrichment backend**:
+The parser is strictly notation-based. A static canonical hotspot database (formerly 8 entries) was removed because it was inconsistent with the parsing mission, couldn't be version-verified against gnomAD, and caused a coordinate bug. Genomic coordinates for transcript-only inputs are now resolved at runtime by the **live lookup pipeline** (`src/lib/enrichment/pipeline/`):
 
-| Layer | Source | Provides |
-|-------|--------|----------|
-| 1 (fast path) | MyVariant.info | rsID, gnomAD genome AF, ClinVar snapshot, gene/HGVSc |
-| 2 (authoritative) | NCBI ClinVar E-utilities | current ClinVar significance/review (no lag), dbSNP rsID, build-correct coords (GRCh38 + GRCh37) |
-| 3 (alleles + liftover) | Ensembl VEP | gene/HGVSg with true left-aligned alleles; GRCh38→GRCh37 liftover |
+| Step | Sources | Provides |
+|------|---------|----------|
+| Coordinates | VariantValidator, GeneBe `/v2/convert`, dbNSFP | normalised GRCh38 and GRCh37 coordinates for `c.`, rsID and gene inputs; sequence-checked liftover |
+| Annotations | GeneBe, VariantValidator, ProtVar, UCSC (gnomAD v4.1, CADD), All of Us, dbNSFP | transcripts, frequencies, predictor scores |
+| Clinical | NCBI ClinVar E-utilities | current significance/review, VCV ID, dbSNP rsID |
 
 Gene-prefixed inputs (`PAH:c.1222C>T`) still backfill a default transcript via `GENE_TO_DEFAULT_TRANSCRIPT` (notation-based). Disable Live Lookup in Settings for sensitive variants — parsing and URL-building work fully offline (coordinates for transcript-only inputs will be absent until enrichment runs).
 
@@ -129,7 +129,7 @@ interface ParsedVariant {
 
 ### 2.1 Default Platforms (`INITIAL_PLATFORMS`)
 
-Sixteen platforms are active by default. Each has a `requiredFormat` that determines which variant fields are needed before its button is enabled; platforms may additionally declare `dataRequirements` (see §2.3).
+Nineteen platforms are active by default. Each has a `requiredFormat` that determines which variant fields are needed before its button is enabled; platforms may additionally declare `dataRequirements` (see §2.2).
 
 | ID | Name | Domain | Format Required | Fields Needed |
 |----|------|--------|----------------|---------------|
@@ -149,17 +149,11 @@ Sixteen platforms are active by default. Each has a `requiredFormat` that determ
 | `intervar` | InterVar | `wintervar.wglab.org` | `dash` | chrom + pos + ref + alt |
 | `opentargets` | Open Targets | `platform.opentargets.org` | `custom` | coords (GRCh38) **or** gene |
 | `mobidetails` | MobiDetails | `mobidetails.chu-montpellier.fr` | `custom` | gene symbol |
+| `allofus` | All of Us | `databrowser.researchallofus.org` | `custom` | coords **or** gene |
+| `protvar` | ProtVar | `ebi.ac.uk` | `dash` | chrom + pos + ref + alt |
+| `dbnsfp` | dbNSFP | `query.dbnsfp.org` | `dash` | chrom + pos + ref + alt |
 
-### 2.2 Optional Clinical Presets (`CLINICAL_PRESETS`)
-
-Two additional portals available as opt-in add-ons (wired to Settings in a future release):
-
-| Name | Domain | Format |
-|------|--------|--------|
-| GE PanelApp | `panelapp.genomicsengland.co.uk` | `custom` |
-| DECIPHER Genomics | `deciphergenomics.org` | `custom` |
-
-### 2.3 Missing-Data Validation
+### 2.2 Missing-Data Validation
 
 Before any URL is built, `getMissingDataReason()` checks format requirements:
 
@@ -174,7 +168,7 @@ Platforms may additionally declare `dataRequirements`, which is evaluated before
 
 If the check fails, `buildPlatformUrl()` returns `null`. Rather than remaining inert, the button displays an "Action" indicator badge and remains interactive; clicking it opens the Platform Unavailable Action Dialog with a clear explanation of missing data, an active-variant breakdown, and one-click quick actions (e.g., "Add Transcript in Workbench", "Enable Live Lookup", or "Switch to GRCh38"). When any database is unavailable, a guidance bar also renders below the grid to offer direct shortcuts to the Workbench.
 
-### 2.4 URL Template Placeholders
+### 2.3 URL Template Placeholders
 
 | Placeholder | Value |
 |-------------|-------|
@@ -208,13 +202,13 @@ interface BatchItem {
   id:           string;   // Unique timestamp-based ID
   input:        string;   // Raw variant input string
   gene:         string;   // Inferred gene symbol or transcript
-  note:         string;   // Free-text clinical annotation
+  enrichmentSnapshot?: EnrichmentSnapshot; // rsID, gnomAD AF, ClinVar, saved when the variant was active
 }
 ```
 
 ### 3.2 Persistence
 
-Queue is serialised to `localStorage` under the key `variantstream_sidepanel_queue` on every write. On load, each parsed item is validated by `parseBatchItem()` — malformed entries are silently dropped. A "Clear data on close" toggle (Settings) and a "Clear all stored data" action control retention.
+Queue is serialised to `localStorage` under the key `variant_handler_sidepanel_queue` on every write. On load, each parsed item is validated by `parseBatchItem()` — malformed entries are silently dropped. A "Clear data on close" toggle (Settings) and a "Clear all stored data" action control retention.
 
 ### 3.3 Gene Label Resolution
 
@@ -234,7 +228,7 @@ Covered in the lookup table: PAH, BRCA1, BRCA2, CFTR, GAA, GALT, DMD, MDC1, SMN1
 ### 4.1 TSV (Pathology Spreadsheet)
 
 Columns:
-`Input | Type | Gene/Transcript | Chromosome | Position | Ref | Alt | Coding Change | Protein Change | Classification | Note`
+`ID | Gene/Transcript | Variant Notation | Nomenclature Type | Chromosome | Position | Ref | Alt | Transcript | Coding Change | Protein Change | dbSNP rsID | gnomAD AF | ClinVar Significance | ClinVar Review | Snapshot At`, followed by a search-history section.
 
 Security: all values are tab-separated plain text — no HTML injection surface.
 
@@ -250,7 +244,7 @@ Security: all user strings are passed through `escapeHtml()` before embedding.
 ### 4.3 PPT (Clinical Slide Deck)
 
 Generates a dark-theme HTML file (`print-ready.html`) with one slide per batch item. Features:
-- Per-slide variant summary with gene name, variant notation, coordinates, and notes
+- Per-slide variant summary with gene name, variant notation, and the saved live lookup snapshot (rsID, gnomAD AF, ClinVar significance and review)
 - Cover slide with queue and history statistics
 - Print stylesheet for direct PDF export from the browser's print dialog
 
@@ -301,7 +295,9 @@ A non-blocking toast banner is used instead of `alert()` for all user messages. 
 | Shortcut | Action | Context |
 |----------|--------|---------|
 | `Alt + S` | Open / close Settings modal | Panel has focus |
-| `Alt + N` | Focus the analysis notes textarea | Panel has focus |
+| `Alt + F` or `Alt + N` | Focus the variant search input | Panel has focus |
+| `Alt + 1` – `Alt + 4` | Switch to the Workbench, Launchpad, Worklist or Export tab | Panel has focus |
+| `Esc` | Close the open modal or dialog | Always, even inside a field |
 | `Alt + V` | Open the extension side panel | Global (Chrome command) |
 
 Shortcuts are disabled when any `<input>`, `<textarea>`, or `contenteditable` element has focus. Implementation uses the `useRef`-based handler pattern to avoid re-registering the event listener on every render.
@@ -312,8 +308,8 @@ Shortcuts are disabled when any `<input>`, `<textarea>`, or `contenteditable` el
 
 | Property | Value |
 |----------|-------|
-| Storage key | `variantstream_history` |
-| Max entries | 20 (oldest removed on overflow) |
+| Storage key | `variant_handler_sidepanel_history` |
+| Max entries | 100 by default; 20, 50, 200 or 500 in Settings (oldest removed on overflow) |
 | Debounce delay | 600 ms (prevents partial-entry recording) |
 | Guard | Only records inputs where `parsed.isValid === true` |
 | Persistence | `localStorage` |
@@ -328,4 +324,4 @@ Shortcuts are disabled when any `<input>`, `<textarea>`, or `contenteditable` el
 | `light-clean` | Slate Light | `white` / `slate-50` | Indigo |
 | `emerald-dark` | Emerald Dark | `zinc-900` / `zinc-950` | Emerald |
 
-Preferences stored under `variantstream_theme_id`. The toggle button remembers the last dark theme and restores it when switching back from light mode (`variantstream_last_dark_theme_id`).
+Preferences stored under `variant_handler_theme_id`. The toggle button remembers the last dark theme and restores it when switching back from light mode (`variant_handler_last_dark_theme_id`).

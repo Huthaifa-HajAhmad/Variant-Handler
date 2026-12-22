@@ -1,4 +1,3 @@
-import React from 'react';
 import { Check, Copy } from 'lucide-react';
 import { ParsedVariant } from '../../lib/parser';
 import HighlightedCoordinate from '../HighlightedCoordinate';

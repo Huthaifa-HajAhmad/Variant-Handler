@@ -14,10 +14,11 @@
  */
 import { useState, useCallback } from 'react';
 import { BatchItem } from '../lib/types';
+import { STORAGE_KEYS } from '../lib/storageKeys';
 
-const STORAGE_KEY = 'variantstream_sidepanel_queue';
+const STORAGE_KEY = STORAGE_KEYS.worklist;
 
-type UpsertFields = Partial<Pick<BatchItem, 'note' | 'gene' | 'enrichmentSnapshot'>>;
+type UpsertFields = Partial<Pick<BatchItem, 'gene' | 'enrichmentSnapshot'>>;
 
 /**
  * Validates that a value matches the BatchItem shape, coercing where safe.
@@ -33,7 +34,9 @@ function parseBatchItem(value: unknown): BatchItem | null {
   let enrichmentSnapshot: BatchItem['enrichmentSnapshot'];
   if (obj.enrichmentSnapshot && typeof obj.enrichmentSnapshot === 'object' && !Array.isArray(obj.enrichmentSnapshot)) {
     const snap = obj.enrichmentSnapshot as Record<string, unknown>;
-    if (typeof snap.snapshotAt === 'number') {
+    // Must be a real date: exports call new Date(snapshotAt).toISOString(),
+    // which throws outside ±8.64e15 ms.
+    if (typeof snap.snapshotAt === 'number' && Math.abs(snap.snapshotAt) <= 8.64e15) {
       enrichmentSnapshot = {
         snapshotAt: snap.snapshotAt,
         rsId: typeof snap.rsId === 'string' ? snap.rsId : undefined,
@@ -48,7 +51,6 @@ function parseBatchItem(value: unknown): BatchItem | null {
     id:    obj.id,
     input: obj.input,
     gene:  typeof obj.gene === 'string' ? obj.gene : 'GENE',
-    note:  typeof obj.note === 'string' ? obj.note : '',
     enrichmentSnapshot,
   };
 }
@@ -116,7 +118,6 @@ export function useBatchQueue(defaultItems: BatchItem[]) {
           id: `item_${Date.now()}`,
           input,
           gene: fields.gene ?? 'GENE',
-          note: fields.note ?? '',
           enrichmentSnapshot: fields.enrichmentSnapshot,
         };
         updated = [newItem, ...prev];

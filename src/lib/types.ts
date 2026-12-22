@@ -24,7 +24,6 @@ export interface BatchItem {
   id: string;
   input: string;
   gene: string;
-  note: string;
   /** Optional enrichment snapshot (R3). Omitted for items added before enrichment settled. */
   enrichmentSnapshot?: EnrichmentSnapshot;
 }

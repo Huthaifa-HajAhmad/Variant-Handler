@@ -6,7 +6,7 @@
  */
 
 import { GenomeBuild, detectGenomeBuild } from '../utils/genomeBuild';
-import { lookupGeneSymbol, findKnownGeneInText, TRANSCRIPT_TO_GENE, GENE_TO_DEFAULT_TRANSCRIPT, isCnvGeneSymbol } from './geneSymbols';
+import { lookupGeneSymbol, findKnownGeneInText, GENE_TO_DEFAULT_TRANSCRIPT, isCnvGeneSymbol } from './geneSymbols';
 import { PlatformAdapter, INITIAL_PLATFORMS, hasRealAllele, getMissingDataReason, findPlatformForUrl } from './platforms';
 import { buildPlatformUrl, formatAutofillVariantForPlatform, toRefSeqGenomicHgvs } from './urlBuilders';
 

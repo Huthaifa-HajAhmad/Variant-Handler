@@ -12,6 +12,7 @@
 import { GenomeBuild } from './parser';
 import { EnrichmentData, PerformFetch, TranscriptLabel } from './enrichment/types';
 import { buildBasicAuthHeader } from './enrichment/providerConfig';
+import { buildGenomicKey } from './parsers/formatters';
 
 const GENEBE_BASE = 'https://api.genebe.net/cloud/api-public';
 
@@ -48,13 +49,6 @@ function buildHeaders(authHeader?: string): Record<string, string> | undefined {
   return authHeader ? { Authorization: authHeader } : undefined;
 }
 
-function buildCanonicalHgvsG(chrom: string, pos: number, ref: string, alt: string): string {
-  const cleanChr = chrom.replace(/^chr/i, '');
-  if (ref.length > 1) {
-    return `chr${cleanChr}:g.${pos}_${pos + ref.length - 1}${ref}>${alt}`;
-  }
-  return `chr${cleanChr}:g.${pos}${ref}>${alt}`;
-}
 
 /**
  * Converts an HGVS, `GENE:c.X`, `GENE:p.X`, or `rsID` string to GRCh38 coordinates
@@ -92,7 +86,7 @@ export async function convertViaGeneBeDetailed(
         pos: String(posNum),
         ref,
         alt,
-        hgvsG: buildCanonicalHgvsG(chr, posNum, ref, alt),
+        hgvsG: buildGenomicKey(chr, posNum, ref, alt),
         ...(typeof data?.normalizedInput === 'string' && data.normalizedInput
           ? { normalizedInput: data.normalizedInput }
           : {}),

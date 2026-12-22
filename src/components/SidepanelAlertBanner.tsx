@@ -1,4 +1,3 @@
-import React from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { GenomeBuild } from '../utils/genomeBuild';
 

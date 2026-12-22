@@ -4,7 +4,7 @@
  * Normalization utilities, range end calculators, and variant string format transformers.
  */
 
-import { ParsedVariant, GenomicCoordinate } from './types';
+import { ParsedVariant } from './types';
 import { hasRealAllele } from '../platforms';
 
 export function cleanChrom(chrom: string): string {
@@ -20,6 +20,78 @@ export function cleanChrom(chrom: string): string {
     return 'MT';
   }
   return c;
+}
+
+/**
+ * Builds the pipeline's internal genomic key from VCF-style alleles, for
+ * example "chr13:g.32340300_32340301GT>G". It keeps both alleles so later
+ * steps can read chromosome, position, ref and alt back out of it. It is not
+ * strict HGVS for indels: use `formatGenomicKeyAsHgvs` before showing it to a
+ * person or sending it to a site that expects HGVS.
+ */
+export function buildGenomicKey(chrom: string, pos: number, ref: string, alt: string): string {
+  const cleanChr = chrom.replace(/^chr/i, '');
+  if (ref.length > 1) {
+    return `chr${cleanChr}:g.${pos}_${pos + ref.length - 1}${ref}>${alt}`;
+  }
+  return `chr${cleanChr}:g.${pos}${ref}>${alt}`;
+}
+
+function hgvsRange(start: number, end: number): string {
+  return start === end ? String(start) : `${start}_${end}`;
+}
+
+/**
+ * Converts VCF-style alleles to HGVS genomic nomenclature ("chr7:g.101del").
+ *
+ * Bases shared at the start of both alleles (the VCF "anchor") and at the end
+ * are trimmed first. What remains is a substitution (one base each), a
+ * deletion, an insertion, a duplication (inserted bases equal the trimmed
+ * bases just before them) or a deletion-insertion ("delins").
+ *
+ * Limitation: HGVS places a change inside a repeat at its right-most (3')
+ * position. That needs the reference sequence, which is not available here,
+ * so a change inside a longer repeat keeps the position VCF gives it.
+ */
+export function toHgvsGenomic(chrom: string, pos: number, ref: string, alt: string): string {
+  let r = ref.toUpperCase();
+  let a = alt.toUpperCase();
+  let start = pos;
+  let anchor = '';
+  while (r && a && r[0] === a[0]) {
+    anchor += r[0];
+    r = r.slice(1);
+    a = a.slice(1);
+    start++;
+  }
+  while (r && a && r[r.length - 1] === a[a.length - 1]) {
+    r = r.slice(0, -1);
+    a = a.slice(0, -1);
+  }
+  const end = start + r.length - 1;
+  let change: string;
+  if (r.length === 1 && a.length === 1) change = `${start}${r}>${a}`;
+  else if (!r && !a) change = `${hgvsRange(pos, pos + ref.length - 1)}=`;
+  else if (!a) change = `${hgvsRange(start, end)}del`;
+  else if (r) change = `${hgvsRange(start, end)}delins${a}`;
+  else if (anchor.endsWith(a)) change = `${hgvsRange(start - a.length, start - 1)}dup`;
+  // An insertion needs a base on each side; before base 1 there is none.
+  else if (start === 1) change = `${hgvsRange(pos, pos + ref.length - 1)}delins${alt.toUpperCase()}`;
+  else change = `${start - 1}_${start}ins${a}`;
+  return `${chrom}:g.${change}`;
+}
+
+const GENOMIC_KEY_ALLELES_REGEX = /^(chr[^:]+):g\.(\d+)(?:_\d+)?([ACGT]+)>([ACGT]+)$/i;
+
+/**
+ * Turns an internal genomic key into HGVS for display, copying and export.
+ * Keys that are not in VCF-allele form (already HGVS, NC_ accessions,
+ * structural shorthand) are returned unchanged.
+ */
+export function formatGenomicKeyAsHgvs(key: string): string {
+  const m = key.match(GENOMIC_KEY_ALLELES_REGEX);
+  if (!m) return key;
+  return toHgvsGenomic(m[1], parseInt(m[2], 10), m[3], m[4]);
 }
 
 /**

@@ -74,8 +74,9 @@ export async function resolveUcscSequence(
     try {
       const response = await performFetch(ucscUrl);
       if (response && typeof response.dna === 'string') {
-        dna = response.dna.toUpperCase();
-        cacheSequence(cacheKey, dna);
+        const fetched: string = response.dna.toUpperCase();
+        dna = fetched;
+        cacheSequence(cacheKey, fetched);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || err?.is429) throw err;
@@ -140,8 +141,9 @@ export async function validateRefAllele(
       const url = `https://api.genome.ucsc.edu/getData/sequence?genome=${db}&chrom=chr${parsed.chromosome}&start=${startParam}&end=${endParam}`;
       const res = await performFetch(url);
       if (res && res.dna) {
-        dna = res.dna.toUpperCase();
-        cacheSequence(cacheKey, dna);
+        const fetched: string = res.dna.toUpperCase();
+        dna = fetched;
+        cacheSequence(cacheKey, fetched);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || err?.is429) throw err;
@@ -198,8 +200,9 @@ export async function suggestBuildForRefMismatch(
       const url = `https://api.genome.ucsc.edu/getData/sequence?genome=${otherDb}&chrom=chr${chrom}&start=${startParam}&end=${endParam}`;
       const res = await performFetch(url);
       if (res && typeof res.dna === 'string' && res.dna) {
-        otherDna = res.dna.toUpperCase();
-        cacheSequence(cacheKey, otherDna);
+        const fetched: string = res.dna.toUpperCase();
+        otherDna = fetched;
+        cacheSequence(cacheKey, fetched);
       }
     }
     if (!otherDna) return null;
