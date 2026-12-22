@@ -1,0 +1,166 @@
+{
+  "kanvas": 1,
+  "title": "Variant Handler",
+  "groups": [
+    {
+      "id": "RL",
+      "name": "Releases & Enrichment"
+    },
+    {
+      "id": "CH",
+      "name": "Cleanup & Hardening"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "RL-01",
+      "title": "Release v2.7.0: MANE transcript ladder, Query Status card & calibrated predictors",
+      "state": "done",
+      "group": "RL",
+      "at": "2026-12-17T08:02:00Z",
+      "by": "gemini",
+      "desc": "Current clean `main` baseline (`ebb5b88`, `v2.7.0`, 0 open PRs). Ready for next planned features or bug fixes."
+    },
+    {
+      "id": "CH-01",
+      "title": "Type safety: React types, strict mode, ErrorBoundary",
+      "state": "review",
+      "group": "CH",
+      "at": "2026-12-22T19:18:42Z",
+      "by": "claude-code",
+      "desc": "Install @types/react(-dom) so component props are type-checked; enable TypeScript strict mode and fix the errors it finds; rewrite ErrorBoundary as a normal Component class; drop useDefineForClassFields.",
+      "notes": [
+        {
+          "at": "2026-12-22T20:22:41Z",
+          "by": "claude-code",
+          "text": "Added @types/react and @types/react-dom, strict: true, typed ErrorBoundary as a Component class, removed useDefineForClassFields. Checks: tsc strict clean, 515 unit tests (36 files), build OK, Playwright 11/11. Shipped in v2.8.0."
+        }
+      ],
+      "started": {
+        "at": "2026-12-22T20:22:41Z",
+        "by": "claude-code"
+      }
+    },
+    {
+      "id": "CH-02",
+      "title": "Rename variantstream_* storage keys with migration",
+      "state": "review",
+      "group": "CH",
+      "at": "2026-12-22T19:18:42Z",
+      "by": "claude-code",
+      "desc": "One storage-key module with variant_handler_* names; one-time migration copies old values so users keep history, worklist, theme and settings. Remove write-only chrome.storage values nobody reads.",
+      "notes": [
+        {
+          "at": "2026-12-22T20:22:42Z",
+          "by": "claude-code",
+          "text": "All keys in src/lib/storageKeys.ts with the variant_handler_ prefix; start-up migration moves localStorage values (new value wins, quota-safe) and deletes write-only chrome.storage keys, including old saved API keys. Checks: tsc strict clean, 515 unit tests (36 files), build OK, Playwright 11/11. Shipped in v2.8.0."
+        }
+      ],
+      "started": {
+        "at": "2026-12-22T20:22:41Z",
+        "by": "claude-code"
+      }
+    },
+    {
+      "id": "CH-03",
+      "title": "HGVS-compliant genomic notation for display, copy and OncoKB",
+      "state": "review",
+      "group": "CH",
+      "at": "2026-12-22T19:18:42Z",
+      "by": "claude-code",
+      "desc": "Keep the internal VCF-style genomic key; convert to HGVS del/ins/delins wherever a person sees or copies it, and for the OncoKB HGVSg link.",
+      "notes": [
+        {
+          "at": "2026-12-22T20:22:42Z",
+          "by": "claude-code",
+          "text": "toHgvsGenomic / formatGenomicKeyAsHgvs give del, ins, dup, delins and = with correct ranges for the Workbench copy value and OncoKB; offline 3-prime limitation documented. Checks: tsc strict clean, 515 unit tests (36 files), build OK, Playwright 11/11. Shipped in v2.8.0."
+        }
+      ],
+      "started": {
+        "at": "2026-12-22T20:22:42Z",
+        "by": "claude-code"
+      }
+    },
+    {
+      "id": "CH-04",
+      "title": "Split useVariantEnrichment into a provider pipeline",
+      "state": "review",
+      "group": "CH",
+      "at": "2026-12-22T19:18:42Z",
+      "by": "claude-code",
+      "desc": "Move the 1,600-line fetchEnrichment into small modules (fetching, coordinate resolution, one file per provider group, attempt runner); hook keeps only React state. Behaviour-preserving, then fix duplicate VariantValidator/dbNSFP calls with tests.",
+      "notes": [
+        {
+          "at": "2026-12-22T20:22:42Z",
+          "by": "claude-code",
+          "text": "useVariantEnrichment is now 280 lines over src/lib/enrichment/pipeline/ (one file per step) plus useSharedLookups; fixed duplicate VariantValidator/dbNSFP calls and a lookup leak after Refresh. Checks: tsc strict clean, 515 unit tests (36 files), build OK, Playwright 11/11. Shipped in v2.8.0."
+        }
+      ],
+      "started": {
+        "at": "2026-12-22T20:22:42Z",
+        "by": "claude-code"
+      }
+    },
+    {
+      "id": "CH-05",
+      "title": "Split sidepanel/index.tsx",
+      "state": "review",
+      "group": "CH",
+      "at": "2026-12-22T19:18:42Z",
+      "by": "claude-code",
+      "desc": "Extract settings/preferences state and tab views so the root component is under 300 lines.",
+      "notes": [
+        {
+          "at": "2026-12-22T20:22:42Z",
+          "by": "claude-code",
+          "text": "sidepanel/index.tsx is 300 lines using useAlert, useSidepanelPreferences, usePlatformLinks, useCopyFeedback, LaunchpadTab, SecondaryTabs, LoadingScreen. Checks: tsc strict clean, 515 unit tests (36 files), build OK, Playwright 11/11. Shipped in v2.8.0."
+        }
+      ],
+      "started": {
+        "at": "2026-12-22T20:22:42Z",
+        "by": "claude-code"
+      }
+    },
+    {
+      "id": "CH-06",
+      "title": "Tooling, scripts, docs and repo hygiene",
+      "state": "review",
+      "group": "CH",
+      "at": "2026-12-22T19:18:42Z",
+      "by": "claude-code",
+      "desc": "Cross-platform clean/package scripts; remove AI Studio DISABLE_HMR leftover; untrack release zips (already on GitHub Releases); delete stray root zip; cache-key parameter cleanup; ARCHITECTURE.md rewrite; test hygiene.",
+      "notes": [
+        {
+          "at": "2026-12-22T20:22:43Z",
+          "by": "claude-code",
+          "text": "Cross-platform clean and package (scripts/zipWriter.ts), release zips untracked, DISABLE_HMR removed, exporters split per format (byte-identical output), README and docs rewritten, CHANGELOG and What's New for v2.8.0. Checks: tsc strict clean, 515 unit tests (36 files), build OK, Playwright 11/11. Shipped in v2.8.0."
+        }
+      ],
+      "started": {
+        "at": "2026-12-22T20:22:42Z",
+        "by": "claude-code"
+      }
+    },
+    {
+      "id": "CH-07",
+      "title": "Bug hunt across content script, background, parser, exporters",
+      "state": "review",
+      "group": "CH",
+      "yolo": true,
+      "at": "2026-12-22T19:18:42Z",
+      "by": "claude-code",
+      "desc": "Read the remaining modules for bugs; fix confirmed ones with regression tests; list the rest.",
+      "notes": [
+        {
+          "at": "2026-12-22T20:22:43Z",
+          "by": "claude-code",
+          "text": "Fixed clear-on-close, clear-all leftovers, Excel formula injection, corrupt snapshot times, dbNSFP skipped status, session-only detected build; fuzzed parser and URL builders with 20,000 inputs, no crashes. Checks: tsc strict clean, 515 unit tests (36 files), build OK, Playwright 11/11. Shipped in v2.8.0."
+        }
+      ],
+      "started": {
+        "at": "2026-12-22T20:22:43Z",
+        "by": "claude-code"
+      }
+    }
+  ]
+}
